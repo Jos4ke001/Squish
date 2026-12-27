@@ -64,17 +64,20 @@ fn run() -> Result<()> {
         &output,
         cli.crf,
         cli.max_size,
+        cli.scale,
         cli.gpu,
         cli.force,
     )
 }
 
 /// Probe and compress one file, printing the header and result summary.
+#[allow(clippy::too_many_arguments)]
 fn compress_and_report(
     input: &Path,
     output: &Path,
     crf: u8,
     max_size: Option<u64>,
+    scale_percent: u8,
     gpu: bool,
     force: bool,
 ) -> Result<()> {
@@ -86,9 +89,14 @@ fn compress_and_report(
         Some(max_size) => format!("H.264 two-pass, max {}", format_size(max_size)),
         None => format!("H.264 CRF {crf}"),
     };
+    let scale_note = if scale_percent < compress::MAX_SCALE_PERCENT {
+        format!("  {}% scale", scale_percent)
+    } else {
+        String::new()
+    };
 
     eprintln!(
-        "{}  {}x{}  {}  {mode}",
+        "{}  {}x{}  {}  {mode}{scale_note}",
         input.display(),
         info.width,
         info.height,
@@ -101,6 +109,7 @@ fn compress_and_report(
         info: &info,
         crf,
         max_size,
+        scale_percent,
         gpu,
         force,
     })?;

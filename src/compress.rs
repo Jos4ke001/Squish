@@ -53,6 +53,12 @@ impl ProgressSink for ProgressBar {
     }
 }
 
+/// Lowest resolution scale accepted by VVise.
+pub const MIN_SCALE_PERCENT: u8 = 10;
+
+/// Highest resolution scale accepted by VVise.
+pub const MAX_SCALE_PERCENT: u8 = 100;
+
 #[derive(Debug, Clone, Copy)]
 pub struct CompressOptions<'a> {
     pub input: &'a Path,
@@ -60,8 +66,30 @@ pub struct CompressOptions<'a> {
     pub info: &'a VideoInfo,
     pub crf: u8,
     pub max_size: Option<u64>,
+    /// Output resolution percentage, from 10 to 100 (100 keeps the source size).
+    pub scale_percent: u8,
     pub gpu: bool,
     pub force: bool,
+}
+
+/// Build the ffmpeg video filter for resolution scaling while keeping both
+/// dimensions even for H.264 4:2:0 encoding.
+pub fn scale_filter(scale_percent: u8) -> String {
+    if scale_percent >= MAX_SCALE_PERCENT {
+        EVEN_DIMENSIONS_FILTER.to_string()
+    } else {
+        format!("scale=trunc(iw*{scale_percent}/100/2)*2:trunc(ih*{scale_percent}/100/2)*2")
+    }
+}
+
+fn validate_scale(scale_percent: u8) -> Result<()> {
+    if (MIN_SCALE_PERCENT..=MAX_SCALE_PERCENT).contains(&scale_percent) {
+        Ok(())
+    } else {
+        bail!(
+            "resolution scale must be between {MIN_SCALE_PERCENT}% and {MAX_SCALE_PERCENT}% (got {scale_percent}%)"
+        )
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -170,6 +198,7 @@ fn compress_video_with_sink(
     options: &CompressOptions<'_>,
     sink: &dyn ProgressSink,
 ) -> Result<CompressionSummary> {
+    validate_scale(options.scale_percent)?;
     validate_paths(options.input, options.output, options.force)?;
 
     let pass_ms = options.info.duration_millis();
@@ -210,6 +239,7 @@ fn compress_with_crf(
         options.crf,
         options.force,
         encoder,
+        options.scale_percent,
     );
 
     if let Err(error) = run_ffmpeg_pass(&args, sink, 0, pass_ms) {
@@ -272,6 +302,7 @@ fn compress_to_size(
             target.video_bps,
             &passlogfile,
             false,
+            options.scale_percent,
         );
         run_ffmpeg_pass(&pass1_args, sink, 0, pass_ms)
             .with_context(|| format!("ffmpeg pass 1 failed{attempt_note}"))?;
@@ -287,6 +318,7 @@ fn compress_to_size(
             target.video_bps,
             &passlogfile,
             options.force || attempt > 0,
+            options.scale_percent,
         );
         if let Err(error) = run_ffmpeg_pass(&pass2_args, sink, pass_ms, pass_ms) {
             // Pass 2 writes directly to the output path. Never leave a partial or
@@ -565,7 +597,14 @@ fn ffmpeg_header(overwrite: bool) -> Vec<OsString> {
 /// Original libx264 CRF command builder retained for the existing unit tests.
 #[cfg(test)]
 fn build_ffmpeg_args(input: &Path, output: &Path, crf: u8, overwrite: bool) -> Vec<OsString> {
-    build_crf_args(input, output, crf, overwrite, VideoEncoder::X264)
+    build_crf_args(
+        input,
+        output,
+        crf,
+        overwrite,
+        VideoEncoder::X264,
+        MAX_SCALE_PERCENT,
+    )
 }
 
 /// Build a single-pass constant-quality encode command for the selected encoder.
@@ -575,15 +614,17 @@ fn build_crf_args(
     crf: u8,
     overwrite: bool,
     encoder: VideoEncoder,
+    scale_percent: u8,
 ) -> Vec<OsString> {
     let mut args = ffmpeg_header(overwrite);
     args.push(input.as_os_str().to_os_string());
     args.extend(encoder.crf_args(crf).into_iter().map(OsString::from));
+    let video_filter = scale_filter(scale_percent);
     push_args(
         &mut args,
         &[
             "-vf",
-            EVEN_DIMENSIONS_FILTER,
+            video_filter.as_str(),
             "-c:a",
             "aac",
             "-b:a",
@@ -608,9 +649,11 @@ fn build_two_pass_args(
     video_bps: u64,
     passlogfile: &Path,
     overwrite: bool,
+    scale_percent: u8,
 ) -> Vec<OsString> {
     debug_assert!(pass == 1 || pass == 2);
 
+    let video_filter = scale_filter(scale_percent);
     let mut args = ffmpeg_header(overwrite);
     args.push(input.as_os_str().to_os_string());
 
@@ -633,7 +676,7 @@ fn build_two_pass_args(
     args.push(passlogfile.as_os_str().to_os_string());
     push_args(
         &mut args,
-        &["-pix_fmt", "yuv420p", "-vf", EVEN_DIMENSIONS_FILTER],
+        &["-pix_fmt", "yuv420p", "-vf", video_filter.as_str()],
     );
 
     if pass == 1 {
@@ -869,6 +912,7 @@ mod tests {
             21,
             false,
             VideoEncoder::Nvenc,
+            MAX_SCALE_PERCENT,
         ))
         .join(" ");
         assert!(nvenc.contains("-c:v h264_nvenc"));
@@ -885,6 +929,7 @@ mod tests {
             21,
             false,
             VideoEncoder::Qsv,
+            MAX_SCALE_PERCENT,
         ))
         .join(" ");
         assert!(qsv.contains("-c:v h264_qsv"));
@@ -902,6 +947,7 @@ mod tests {
             1_392_000,
             log,
             false,
+            MAX_SCALE_PERCENT,
         ));
         let joined1 = pass1.join(" ");
         assert!(joined1.contains("-progress pipe:1"));
@@ -924,6 +970,7 @@ mod tests {
             1_392_000,
             log,
             true,
+            MAX_SCALE_PERCENT,
         ));
         let joined2 = pass2.join(" ");
         assert!(joined2.contains("-progress pipe:1"));
@@ -934,6 +981,57 @@ mod tests {
         assert!(joined2.contains("-movflags +faststart"));
         assert!(joined2.contains("-y"));
         assert_eq!(pass2.last().map(String::as_str), Some("output.mp4"));
+    }
+
+    #[test]
+    fn scale_filter_preserves_even_dimensions_at_each_scale() {
+        assert_eq!(
+            scale_filter(MAX_SCALE_PERCENT),
+            "scale=trunc(iw/2)*2:trunc(ih/2)*2"
+        );
+        assert_eq!(
+            scale_filter(50),
+            "scale=trunc(iw*50/100/2)*2:trunc(ih*50/100/2)*2"
+        );
+        assert_eq!(
+            scale_filter(75),
+            "scale=trunc(iw*75/100/2)*2:trunc(ih*75/100/2)*2"
+        );
+    }
+
+    #[test]
+    fn crf_and_two_pass_commands_apply_the_resolution_scale() {
+        let scaled = strings(build_crf_args(
+            Path::new("input.mp4"),
+            Path::new("output.mp4"),
+            23,
+            true,
+            VideoEncoder::X264,
+            50,
+        ))
+        .join(" ");
+        assert!(scaled.contains("-vf scale=trunc(iw*50/100/2)*2:trunc(ih*50/100/2)*2"));
+
+        let pass1 = strings(build_two_pass_args(
+            Path::new("input.mp4"),
+            None,
+            1,
+            1_000_000,
+            Path::new("logs/x264"),
+            true,
+            25,
+        ))
+        .join(" ");
+        assert!(pass1.contains("-vf scale=trunc(iw*25/100/2)*2:trunc(ih*25/100/2)*2"));
+    }
+
+    #[test]
+    fn rejects_out_of_range_resolution_scales() {
+        assert!(validate_scale(100).is_ok());
+        assert!(validate_scale(10).is_ok());
+        assert!(validate_scale(0).is_err());
+        assert!(validate_scale(9).is_err());
+        assert!(validate_scale(101).is_err());
     }
 
     #[test]

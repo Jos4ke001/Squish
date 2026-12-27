@@ -12,13 +12,16 @@ pub const MAX_CRF: u8 = 51;
 /// Maximum output size used when `--max-size` is passed without a value.
 pub const DEFAULT_MAX_SIZE: &str = "20MB";
 
+/// Default resolution scale: keep the source resolution.
+pub const DEFAULT_SCALE_PERCENT: u8 = 100;
+
 /// Compress a video with H.264 CRF or bitrate-targeted two-pass encoding.
 #[derive(Debug, Parser)]
 #[command(
     name = "vvise",
     version,
     about = "Shrink videos with H.264 compression",
-    long_about = "Shrink videos with H.264 compression while showing a live progress bar. Use --max-size for a strict output size limit with two-pass encoding, or --gpu to prefer hardware encoding."
+    long_about = "Shrink videos with H.264 compression while showing a live progress bar. Use --max-size for a strict output size limit with two-pass encoding, --scale to reduce resolution, or --gpu to prefer hardware encoding."
 )]
 pub struct Cli {
     /// Input video file
@@ -49,6 +52,15 @@ pub struct Cli {
     )]
     pub max_size: Option<u64>,
 
+    /// Scale output resolution by percentage, 10-100 (e.g. 50% or 50)
+    #[arg(
+        long,
+        value_name = "PERCENT",
+        default_value_t = DEFAULT_SCALE_PERCENT,
+        value_parser = parse_scale
+    )]
+    pub scale: u8,
+
     /// Prefer a hardware H.264 encoder (NVENC, AMF, QSV), falling back to libx264
     #[arg(long)]
     pub gpu: bool,
@@ -71,6 +83,25 @@ fn parse_crf(value: &str) -> Result<u8, String> {
     match value.parse::<i64>() {
         Ok(crf) if (0..=i64::from(MAX_CRF)).contains(&crf) => Ok(crf as u8),
         _ => Err(format!("CRF must be an integer between 0 and {MAX_CRF}")),
+    }
+}
+
+fn parse_scale(value: &str) -> Result<u8, String> {
+    let trimmed = value.trim();
+    let number = trimmed.strip_suffix('%').unwrap_or(trimmed).trim();
+    match number.parse::<i64>() {
+        Ok(scale)
+            if (i64::from(crate::compress::MIN_SCALE_PERCENT)
+                ..=i64::from(crate::compress::MAX_SCALE_PERCENT))
+                .contains(&scale) =>
+        {
+            Ok(scale as u8)
+        }
+        _ => Err(format!(
+            "scale must be a percentage between {}% and {}% (for example 50% or 50)",
+            crate::compress::MIN_SCALE_PERCENT,
+            crate::compress::MAX_SCALE_PERCENT
+        )),
     }
 }
 
@@ -136,6 +167,7 @@ mod tests {
         assert!(!cli.force);
         assert_eq!(cli.max_size, None);
         assert!(!cli.gpu);
+        assert_eq!(cli.scale, DEFAULT_SCALE_PERCENT);
         assert_eq!(cli.output_path(), PathBuf::from("clips/holiday_vvise.mp4"));
     }
 
@@ -224,6 +256,31 @@ mod tests {
         assert!(parse_crf("52").is_err());
         assert!(parse_crf("23.5").is_err());
         assert!(parse_crf("fast").is_err());
+    }
+
+    #[test]
+    fn scale_accepts_percentages_and_bounds() {
+        assert_eq!(parse_scale("50"), Ok(50));
+        assert_eq!(parse_scale("50%"), Ok(50));
+        assert_eq!(parse_scale(" 75 % "), Ok(75));
+        assert_eq!(parse_scale("10"), Ok(10));
+        assert_eq!(parse_scale("100"), Ok(100));
+        assert!(parse_scale("0").is_err());
+        assert!(parse_scale("9").is_err());
+        assert!(parse_scale("101").is_err());
+        assert!(parse_scale("-50").is_err());
+        assert!(parse_scale("half").is_err());
+        assert!(parse_scale("50.5").is_err());
+    }
+
+    #[test]
+    fn cli_parses_scale_option() {
+        let cli = Cli::try_parse_from(["vvise", "input.mp4", "--scale", "50%"]).unwrap();
+        assert_eq!(cli.scale, 50);
+        assert_eq!(cli.crf, DEFAULT_CRF);
+
+        let error = Cli::try_parse_from(["vvise", "input.mp4", "--scale", "5"]).unwrap_err();
+        assert_eq!(error.kind(), clap::error::ErrorKind::ValueValidation);
     }
 
     #[test]
