@@ -1,4 +1,4 @@
-# Squish
+# Squish: A video compressor that runs on your device locally
 
 A small H.264 video compressor for Windows, with a native desktop GUI and a full command-line interface. squish uses ffprobe to read a clip's duration and resolution, then encodes it to H.264 and follows progress through ffmpeg's `-progress pipe:1` output.
 
