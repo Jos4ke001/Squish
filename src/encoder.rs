@@ -10,7 +10,7 @@ pub fn null_sink() -> &'static str {
     if cfg!(windows) { "NUL" } else { "/dev/null" }
 }
 
-/// H.264 encoders supported by squish.
+/// H.264 encoders supported by VVise.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VideoEncoder {
     Nvenc,

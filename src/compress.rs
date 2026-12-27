@@ -469,7 +469,7 @@ impl PassLogDir {
             .unwrap_or(0);
 
         for counter in 0..100u32 {
-            let candidate = base.join(format!("squish-{pid}-{stamp}-{counter}"));
+            let candidate = base.join(format!("vvise-{pid}-{stamp}-{counter}"));
             match fs::create_dir(&candidate) {
                 Ok(()) => return Ok(Self { path: candidate }),
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
@@ -839,7 +839,7 @@ mod tests {
 
     #[test]
     fn rejects_overwriting_output_without_force() {
-        let dir = std::env::temp_dir().join(format!("squish-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("vvise-test-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let input = dir.join("input.mp4");
         let output = dir.join("output.mp4");

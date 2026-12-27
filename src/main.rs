@@ -18,7 +18,7 @@ use crate::cli::Cli;
 use crate::compress::CompressOptions;
 
 fn main() -> ExitCode {
-    // No arguments (for example double-clicking squish.exe) opens the desktop GUI.
+    // No arguments (for example double-clicking vvise.exe) opens the desktop GUI.
     if std::env::args_os().len() == 1 {
         return gui::run();
     }

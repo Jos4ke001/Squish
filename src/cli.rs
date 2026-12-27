@@ -15,7 +15,7 @@ pub const DEFAULT_MAX_SIZE: &str = "20MB";
 /// Compress a video with H.264 CRF or bitrate-targeted two-pass encoding.
 #[derive(Debug, Parser)]
 #[command(
-    name = "squish",
+    name = "vvise",
     version,
     about = "Shrink videos with H.264 compression",
     long_about = "Shrink videos with H.264 compression while showing a live progress bar. Use --max-size for a strict output size limit with two-pass encoding, or --gpu to prefer hardware encoding."
@@ -25,7 +25,7 @@ pub struct Cli {
     #[arg(value_name = "INPUT")]
     pub input: PathBuf,
 
-    /// Output file [default: <INPUT stem>.squished.mp4 next to INPUT]
+    /// Output file [default: <INPUT stem>_vvise.mp4 next to INPUT]
     #[arg(short, long, value_name = "OUTPUT")]
     pub output: Option<PathBuf>,
 
@@ -59,7 +59,7 @@ pub struct Cli {
 }
 
 impl Cli {
-    /// Return the explicit output path, or `<stem>.squished.mp4` beside the input.
+    /// Return the explicit output path, or `<stem>_vvise.mp4` beside the input.
     pub fn output_path(&self) -> PathBuf {
         self.output
             .clone()
@@ -115,11 +115,11 @@ fn size_error() -> String {
     "size must be a positive number with an optional unit, such as 20MB, 512KiB, 1.5GB, or a plain byte count".to_string()
 }
 
-/// Default output path: `<stem>.squished.mp4` beside the input.
+/// Default output path: `<stem>_vvise.mp4` beside the input.
 pub(crate) fn default_output_path(input: &Path) -> PathBuf {
     let stem = input.file_stem().unwrap_or_else(|| OsStr::new("video"));
     let mut file_name = stem.to_os_string();
-    file_name.push(".squished.mp4");
+    file_name.push("_vvise.mp4");
     input.with_file_name(file_name)
 }
 
@@ -129,23 +129,20 @@ mod tests {
 
     #[test]
     fn default_output_sits_beside_input() {
-        let cli = Cli::try_parse_from(["squish", "clips/holiday.mov"]).unwrap();
+        let cli = Cli::try_parse_from(["vvise", "clips/holiday.mov"]).unwrap();
 
         assert_eq!(cli.input, PathBuf::from("clips/holiday.mov"));
         assert_eq!(cli.crf, DEFAULT_CRF);
         assert!(!cli.force);
         assert_eq!(cli.max_size, None);
         assert!(!cli.gpu);
-        assert_eq!(
-            cli.output_path(),
-            PathBuf::from("clips/holiday.squished.mp4")
-        );
+        assert_eq!(cli.output_path(), PathBuf::from("clips/holiday_vvise.mp4"));
     }
 
     #[test]
     fn explicit_output_and_options_are_parsed() {
         let cli = Cli::try_parse_from([
-            "squish",
+            "vvise",
             "input.webm",
             "--output",
             "out.mp4",
@@ -162,7 +159,7 @@ mod tests {
 
     #[test]
     fn max_size_without_a_value_defaults_to_20mb() {
-        let cli = Cli::try_parse_from(["squish", "input.mp4", "--max-size"]).unwrap();
+        let cli = Cli::try_parse_from(["vvise", "input.mp4", "--max-size"]).unwrap();
 
         assert_eq!(cli.max_size, Some(20_000_000));
         assert_eq!(cli.crf, DEFAULT_CRF);
@@ -172,7 +169,7 @@ mod tests {
     #[test]
     fn max_size_accepts_a_value_and_gpu_flag() {
         let cli =
-            Cli::try_parse_from(["squish", "input.mp4", "--max-size", "1.5GB", "--gpu"]).unwrap();
+            Cli::try_parse_from(["vvise", "input.mp4", "--max-size", "1.5GB", "--gpu"]).unwrap();
 
         assert_eq!(cli.max_size, Some(1_500_000_000));
         assert!(cli.gpu);
@@ -182,7 +179,7 @@ mod tests {
     #[test]
     fn max_size_conflicts_with_an_explicit_crf() {
         let error =
-            Cli::try_parse_from(["squish", "input.mp4", "--max-size", "20MB", "--crf", "20"])
+            Cli::try_parse_from(["vvise", "input.mp4", "--max-size", "20MB", "--crf", "20"])
                 .unwrap_err();
 
         assert_eq!(error.kind(), clap::error::ErrorKind::ArgumentConflict);
@@ -231,7 +228,7 @@ mod tests {
 
     #[test]
     fn clap_reports_invalid_crf() {
-        let error = Cli::try_parse_from(["squish", "input.mp4", "--crf", "99"]).unwrap_err();
+        let error = Cli::try_parse_from(["vvise", "input.mp4", "--crf", "99"]).unwrap_err();
 
         assert_eq!(error.kind(), clap::error::ErrorKind::ValueValidation);
         assert!(error.to_string().contains("between 0 and 51"));

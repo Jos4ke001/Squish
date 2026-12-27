@@ -14,14 +14,14 @@ pub fn hide_console(command: &mut Command) {
 #[cfg(not(windows))]
 pub fn hide_console(_command: &mut Command) {}
 
-/// Resolve `ffmpeg`: `SQUISH_FFMPEG` override, then beside squish.exe, then PATH.
+/// Resolve `ffmpeg`: `VVISE_FFMPEG` override, then beside vvise.exe, then PATH.
 pub fn ffmpeg() -> OsString {
-    tool("ffmpeg", "SQUISH_FFMPEG")
+    tool("ffmpeg", "VVISE_FFMPEG")
 }
 
-/// Resolve `ffprobe`: `SQUISH_FFPROBE` override, then beside squish.exe, then PATH.
+/// Resolve `ffprobe`: `VVISE_FFPROBE` override, then beside vvise.exe, then PATH.
 pub fn ffprobe() -> OsString {
-    tool("ffprobe", "SQUISH_FFPROBE")
+    tool("ffprobe", "VVISE_FFPROBE")
 }
 
 fn tool(name: &str, env_var: &str) -> OsString {
@@ -60,7 +60,7 @@ mod tests {
 
     #[test]
     fn finds_a_tool_beside_the_executable() {
-        let dir = std::env::temp_dir().join(format!("squish-tools-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("vvise-tools-test-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let sibling = dir.join(tool_file_name("ffmpeg"));
         fs::write(&sibling, b"").unwrap();
@@ -73,7 +73,7 @@ mod tests {
     fn falls_back_to_path_lookup_when_no_sibling_exists() {
         assert_eq!(resolve_tool("ffmpeg", None), OsString::from("ffmpeg"));
         assert_eq!(
-            resolve_tool("ffprobe", Some(Path::new("Z:\\squish-missing-dir"))),
+            resolve_tool("ffprobe", Some(Path::new("Z:\\vvise-missing-dir"))),
             OsString::from("ffprobe")
         );
     }
