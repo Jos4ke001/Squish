@@ -31,7 +31,6 @@ const DEFAULT_BACKGROUND_OPACITY: u8 = 30;
 const HEADER_SINGLE_ROW_MIN_WIDTH: f32 = 680.0;
 const HEADER_VERSION_MIN_WIDTH: f32 = 760.0;
 const HEADER_SUBTITLE_MIN_WIDTH: f32 = 900.0;
-const LIGHT_CANVAS: Color32 = Color32::from_rgb(0xF4, 0xF4, 0xF6); // #F4F4F6
 const ACCENT_CRIMSON: Color32 = Color32::from_rgb(0xE1, 0x1D, 0x48); // #E11D48
 const ACCENT_CRIMSON_HOVER: Color32 = Color32::from_rgb(0xF4, 0x3F, 0x5E); // #F43F5E
 const ACCENT_CRIMSON_DARK: Color32 = Color32::from_rgb(0x88, 0x13, 0x37); // #881337
@@ -134,15 +133,17 @@ impl BackgroundStyle {
         match self {
             Self::DirtyGray => Color32::from_rgb(0x20, 0x20, 0x24), // #202024
             Self::VoidDust => Color32::from_rgb(0x0B, 0x0B, 0x0D),  // #0B0B0D
-            Self::DirtySnow => Color32::from_rgb(0xE4, 0xE4, 0xE7), // #E4E4E7
+            Self::DirtySnow => Color32::from_rgb(0xDC, 0xDC, 0xE0), // #DCDCE0
             Self::MicroGrid => Color32::from_rgb(0x1A, 0x1A, 0x1E), // #1A1A1E
         }
     }
 
-    fn base_color_for(self, theme: ThemeMode) -> Color32 {
-        match (self, theme) {
-            (Self::DirtySnow, ThemeMode::Light) => LIGHT_CANVAS,
-            _ => self.base_color(),
+    /// Every background preset owns a single harmonized foreground theme so
+    /// the canvas and the UI chrome can never clash.
+    fn theme(self) -> ThemeMode {
+        match self {
+            Self::DirtySnow => ThemeMode::Light,
+            Self::DirtyGray | Self::VoidDust | Self::MicroGrid => ThemeMode::Dark,
         }
     }
 
@@ -239,7 +240,7 @@ impl Palette {
             },
             ThemeMode::Light => Self {
                 theme,
-                bg: LIGHT_CANVAS,
+                bg: Color32::from_rgb(0xDC, 0xDC, 0xE0), // #DCDCE0
                 panel: Color32::from_rgb(0xFF, 0xFF, 0xFF), // #FFFFFF
                 panel_shadow: Color32::from_rgb(0xE2, 0xE8, 0xF0),
                 field_bg: Color32::from_rgb(0xF8, 0xFA, 0xFC),
@@ -274,6 +275,28 @@ impl Palette {
                 text_on_accent: Color32::WHITE,
             },
         }
+    }
+
+    /// Palette for the active background preset. Void Dust swaps the standard
+    /// charcoal surfaces for deep obsidian so the panels sit seamlessly in the
+    /// black starfield instead of reading as washed-out gray.
+    fn for_style(style: BackgroundStyle) -> Self {
+        let mut palette = Self::for_theme(style.theme());
+        if style == BackgroundStyle::VoidDust {
+            palette.bg = Color32::from_rgb(0x0B, 0x0B, 0x0D);
+            palette.panel = Color32::from_rgb(0x0D, 0x0D, 0x11); // #0D0D11
+            palette.panel_shadow = Color32::from_rgb(0x05, 0x05, 0x07);
+            palette.field_bg = Color32::from_rgb(0x09, 0x09, 0x0C);
+            palette.card_alt = Color32::from_rgb(0x12, 0x12, 0x17);
+            palette.border = Color32::from_rgb(0x26, 0x26, 0x2E); // #26262E
+            palette.border_soft = Color32::from_rgb(0x1B, 0x1B, 0x21);
+            palette.track = Color32::from_rgb(0x0A, 0x0A, 0x0D);
+            palette.header_button_fill = Color32::from_rgba_unmultiplied(13, 13, 17, 220);
+            palette.header_button_solid = Color32::from_rgb(0x10, 0x10, 0x15);
+            palette.header_button_hover = Color32::from_rgb(0x15, 0x15, 0x1B);
+            palette.faint_bg = Color32::from_rgb(0x0E, 0x0E, 0x12);
+        }
+        palette
     }
 }
 
@@ -433,12 +456,7 @@ enum WorkerMessage {
 
 struct VviseApp {
     background_textures: [egui::TextureHandle; BackgroundStyle::COUNT],
-    background_lumas: [f32; BackgroundStyle::COUNT],
-    light_snow_texture: egui::TextureHandle,
-    light_snow_luma: f32,
-    bg_style_dark: BackgroundStyle,
-    bg_style_light: BackgroundStyle,
-    theme: ThemeMode,
+    bg_style: BackgroundStyle,
     background_image: Option<egui::TextureHandle>,
     background_opacity: u8,
     input_path: Option<PathBuf>,
@@ -474,19 +492,6 @@ impl XorShift {
     }
 }
 
-fn color_image_luma(image: &egui::ColorImage) -> f32 {
-    let total: f64 = image
-        .pixels()
-        .iter()
-        .map(|pixel| {
-            0.2126 * f64::from(pixel.r())
-                + 0.7152 * f64::from(pixel.g())
-                + 0.0722 * f64::from(pixel.b())
-        })
-        .sum();
-    (total / image.pixels().len().max(1) as f64 / 255.0) as f32
-}
-
 fn generate_background_texture(style: BackgroundStyle) -> egui::ColorImage {
     match style {
         BackgroundStyle::DirtyGray => generate_dirty_gray(),
@@ -496,10 +501,6 @@ fn generate_background_texture(style: BackgroundStyle) -> egui::ColorImage {
         }
         BackgroundStyle::MicroGrid => generate_micro_grid(),
     }
-}
-
-fn generate_light_snow_texture() -> egui::ColorImage {
-    generate_snow_grit(LIGHT_CANVAS, 0x05A0_F2CE)
 }
 
 /// Deterministic 256x256 tileable dirty gray: heavy per-pixel noise over
@@ -601,66 +602,127 @@ fn generate_void_dust() -> egui::ColorImage {
     egui::ColorImage::new([GRAIN_SIZE, GRAIN_SIZE], pixels)
 }
 
-/// Deterministic 256x256 snow grit tile over the given off-white base with
-/// fine per-pixel noise, soft mottling, and sparse subtle dark grit.
+/// Deterministic 256x256 tileable noise field for smooth blotches.
+fn tile_noise_field(rng: &mut XorShift, cells: usize) -> Vec<f32> {
+    (0..cells * cells)
+        .map(|_| (rng.next() & 0xFF) as f32 / 255.0)
+        .collect()
+}
+
+/// Bilinear smoothstep sample of a tileable square noise field at pixel
+/// coordinates, wrapping across tile edges so the 256px texture repeats
+/// without visible seams.
+fn sample_tile_noise(field: &[f32], cells: usize, x: usize, y: usize) -> f32 {
+    let fx = x as f32 * cells as f32 / GRAIN_SIZE as f32;
+    let fy = y as f32 * cells as f32 / GRAIN_SIZE as f32;
+    let ix = fx.floor() as usize;
+    let iy = fy.floor() as usize;
+    let tx = fx - ix as f32;
+    let ty = fy - iy as f32;
+    let sx = tx * tx * (3.0 - 2.0 * tx);
+    let sy = ty * ty * (3.0 - 2.0 * ty);
+    let x0 = ix % cells;
+    let y0 = iy % cells;
+    let x1 = (ix + 1) % cells;
+    let y1 = (iy + 1) % cells;
+    let top = field[y0 * cells + x0] * (1.0 - sx) + field[y0 * cells + x1] * sx;
+    let bottom = field[y1 * cells + x0] * (1.0 - sx) + field[y1 * cells + x1] * sx;
+    top * (1.0 - sy) + bottom * sy
+}
+
+fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+fn blend_channel(from: u8, to: u8, factor: f32) -> f32 {
+    f32::from(from) + (f32::from(to) - f32::from(from)) * factor
+}
+
+/// Deterministic 256x256 weathered frozen ash and slush tile over the
+/// #DCDCE0 snow base: multi-scale smoothstep blotches of #9CA3AF and #71717A
+/// grime, slush smears, fine grain, and dark grit speckles.
 fn generate_snow_grit(base: Color32, seed: u32) -> egui::ColorImage {
+    const ASH: Color32 = Color32::from_rgb(0x9C, 0xA3, 0xAF); // #9CA3AF
+    const SLUDGE: Color32 = Color32::from_rgb(0x71, 0x71, 0x7A); // #71717A
+
     let mut rng = XorShift::new(seed);
-    let mut coarse = [0i16; 16 * 16];
-    for cell in &mut coarse {
-        *cell = (rng.next() % 9) as i16 - 4;
-    }
+    let coarse = tile_noise_field(&mut rng, 8);
+    let medium = tile_noise_field(&mut rng, 16);
+    let fine_patch = tile_noise_field(&mut rng, 32);
 
     let total = GRAIN_SIZE * GRAIN_SIZE;
     let mut pixels = Vec::with_capacity(total);
     for y in 0..GRAIN_SIZE {
-        let scanline = match y % 4 {
-            0 => -3,
-            2 => 1,
-            _ => 0,
-        };
         for x in 0..GRAIN_SIZE {
+            let blotch = 0.50 * sample_tile_noise(&coarse, 8, x, y)
+                + 0.30 * sample_tile_noise(&medium, 16, x, y)
+                + 0.20 * sample_tile_noise(&fine_patch, 32, x, y);
+            let ash_mix = smoothstep(0.50, 0.66, blotch);
+            let sludge_mix = smoothstep(0.64, 0.82, blotch);
             let sample = rng.next();
-            let fine = ((sample & 0xFF) as i16 - 128) * 8 / 128;
+            let grain = ((sample & 0xFF) as i16 - 128) as f32 * 10.0 / 128.0;
             let tint = ((sample >> 8) & 0x03) as i16 - 1;
-            let grime = coarse[(y / 16) * 16 + (x / 16)];
-            let value = |channel: u8, delta: i16| -> u8 {
-                (i16::from(channel) + fine + grime + scanline + delta).clamp(0, 255) as u8
-            };
+
+            let mut r = blend_channel(base.r(), ASH.r(), ash_mix);
+            let mut g = blend_channel(base.g(), ASH.g(), ash_mix);
+            let mut b = blend_channel(base.b(), ASH.b(), ash_mix);
+            r += (f32::from(SLUDGE.r()) - r) * sludge_mix;
+            g += (f32::from(SLUDGE.g()) - g) * sludge_mix;
+            b += (f32::from(SLUDGE.b()) - b) * sludge_mix;
+
             pixels.push(Color32::from_rgb(
-                value(base.r(), 0),
-                value(base.g(), 0),
-                value(base.b(), tint),
+                (r + grain).clamp(0.0, 255.0) as u8,
+                (g + grain * 0.85).clamp(0.0, 255.0) as u8,
+                (b + grain + f32::from(tint)).clamp(0.0, 255.0) as u8,
             ));
         }
     }
 
-    // Faint vertical streaks in the paper/grit grain.
-    for _ in 0..14 {
-        let x = (rng.next() as usize) % GRAIN_SIZE;
+    // Slush smears: short directional streaks blended toward sludge or frost.
+    for _ in 0..52 {
+        let horizontal = (rng.next() & 1) == 0;
+        let x0 = (rng.next() as usize) % GRAIN_SIZE;
         let y0 = (rng.next() as usize) % GRAIN_SIZE;
-        let len = 8 + (rng.next() as usize) % 36;
-        let shade = if (rng.next() & 1) == 0 { 5 } else { -4 };
+        let len = 12 + (rng.next() as usize) % 52;
+        let strength = 0.16 + (rng.next() % 4) as f32 * 0.07;
+        let toward_sludge = (rng.next() % 5) != 0;
+        let target = if toward_sludge {
+            SLUDGE
+        } else {
+            Color32::from_rgb(0xF1, 0xF1, 0xF4)
+        };
         for step in 0..len {
-            let y = (y0 + step) % GRAIN_SIZE;
+            let (x, y) = if horizontal {
+                ((x0 + step) % GRAIN_SIZE, y0)
+            } else {
+                (x0, (y0 + step) % GRAIN_SIZE)
+            };
             let index = y * GRAIN_SIZE + x;
             let pixel = pixels[index];
             pixels[index] = Color32::from_rgb(
-                (i16::from(pixel.r()) + shade).clamp(0, 255) as u8,
-                (i16::from(pixel.g()) + shade).clamp(0, 255) as u8,
-                (i16::from(pixel.b()) + shade).clamp(0, 255) as u8,
+                blend_channel(pixel.r(), target.r(), strength).round() as u8,
+                blend_channel(pixel.g(), target.g(), strength).round() as u8,
+                blend_channel(pixel.b(), target.b(), strength).round() as u8,
             );
         }
     }
 
-    // Subtle dark grit.
-    for _ in 0..220 {
+    // Fine dark grit speckles, occasionally clustered a pixel wide.
+    for _ in 0..950 {
         let index = (rng.next() as usize) % total;
-        pixels[index] = match rng.next() % 10 {
-            0..=3 => Color32::from_rgb(124, 126, 136),
-            4..=6 => Color32::from_rgb(162, 164, 174),
-            7..=8 => Color32::from_rgb(196, 198, 206),
-            _ => Color32::from_rgb(78, 80, 90),
+        let color = match rng.next() % 12 {
+            0..=4 => Color32::from_rgb(0x71, 0x71, 0x7A),
+            5..=8 => Color32::from_rgb(0x52, 0x52, 0x5B),
+            9..=10 => Color32::from_rgb(0x3F, 0x3F, 0x46),
+            _ => Color32::from_rgb(0x9C, 0xA3, 0xAF),
         };
+        pixels[index] = color;
+        if rng.next() % 4 == 0 {
+            let x = (index % GRAIN_SIZE + 1) % GRAIN_SIZE;
+            let y = index / GRAIN_SIZE;
+            pixels[y * GRAIN_SIZE + x] = color;
+        }
     }
 
     egui::ColorImage::new([GRAIN_SIZE, GRAIN_SIZE], pixels)
@@ -739,13 +801,11 @@ pub fn run() -> ExitCode {
 
 impl VviseApp {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        let theme = ThemeMode::Dark;
-        apply_theme(&cc.egui_ctx, theme);
-        let mut background_lumas = [0.0_f32; BackgroundStyle::COUNT];
+        let bg_style = ThemeMode::Dark.default_background();
+        apply_theme(&cc.egui_ctx, bg_style);
         let mut handles = Vec::with_capacity(BackgroundStyle::COUNT);
-        for (index, style) in BackgroundStyle::ALL.into_iter().enumerate() {
+        for style in BackgroundStyle::ALL {
             let image = generate_background_texture(style);
-            background_lumas[index] = color_image_luma(&image);
             handles.push(cc.egui_ctx.load_texture(
                 style.texture_name(),
                 image,
@@ -756,21 +816,9 @@ impl VviseApp {
             .try_into()
             .ok()
             .expect("background texture count matches style count");
-        let light_snow_image = generate_light_snow_texture();
-        let light_snow_luma = color_image_luma(&light_snow_image);
-        let light_snow_texture = cc.egui_ctx.load_texture(
-            "vvise_bg_light_snow",
-            light_snow_image,
-            egui::TextureOptions::NEAREST_REPEAT,
-        );
         Self {
             background_textures,
-            background_lumas,
-            light_snow_texture,
-            light_snow_luma,
-            bg_style_dark: ThemeMode::Dark.default_background(),
-            bg_style_light: ThemeMode::Light.default_background(),
-            theme,
+            bg_style,
             background_image: None,
             background_opacity: DEFAULT_BACKGROUND_OPACITY,
             input_path: None,
@@ -793,55 +841,15 @@ impl VviseApp {
     }
 
     fn palette(&self) -> Palette {
-        Palette::for_theme(self.theme)
+        Palette::for_style(self.bg_style)
     }
 
-    fn active_background_style(&self) -> BackgroundStyle {
-        match self.theme {
-            ThemeMode::Dark => self.bg_style_dark,
-            ThemeMode::Light => self.bg_style_light,
-        }
+    fn theme(&self) -> ThemeMode {
+        self.bg_style.theme()
     }
 
     fn background_texture(&self) -> &egui::TextureHandle {
-        let style = self.active_background_style();
-        if self.theme == ThemeMode::Light && style == BackgroundStyle::DirtySnow {
-            &self.light_snow_texture
-        } else {
-            &self.background_textures[style.index()]
-        }
-    }
-
-    fn background_texture_luma(&self) -> f32 {
-        let style = self.active_background_style();
-        if self.theme == ThemeMode::Light && style == BackgroundStyle::DirtySnow {
-            self.light_snow_luma
-        } else {
-            self.background_lumas[style.index()]
-        }
-    }
-
-    /// Header text sits directly on the canvas, so pick colors that stay legible
-    /// over any background preset. A custom image gets a translucent header scrim
-    /// instead, which keeps the normal theme text colors readable.
-    fn header_text_colors(&self, p: &Palette) -> (Color32, Color32) {
-        if self.background_image.is_some() {
-            return (p.text, p.muted);
-        }
-        let on_light = self.background_texture_luma() > 0.5;
-        if on_light == (self.theme == ThemeMode::Light) {
-            (p.text, p.muted)
-        } else if on_light {
-            (
-                Color32::from_rgb(0x09, 0x09, 0x0B),
-                Color32::from_rgb(0x47, 0x55, 0x69),
-            )
-        } else {
-            (
-                Color32::from_rgb(0xF4, 0xF4, 0xF5),
-                Color32::from_rgb(0xA1, 0xA1, 0xAA),
-            )
-        }
+        &self.background_textures[self.bg_style.index()]
     }
 
     fn is_working(&self) -> bool {
@@ -1053,8 +1061,8 @@ impl VviseApp {
         let mut toggle_theme = false;
         let has_background = self.background_image.is_some();
         let mut opacity = self.background_opacity;
-        let mut style = self.active_background_style();
-        let (header_text, header_muted) = self.header_text_colors(&p);
+        let mut style = self.bg_style;
+        let (header_text, header_muted) = (p.text, p.muted);
         let header_top = ui.cursor().top();
         let header_left = ui.max_rect().left();
         let header_right = ui.max_rect().right();
@@ -1087,7 +1095,7 @@ impl VviseApp {
             );
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
-                if theme_toggle_button(ui, &p, self.theme) {
+                if theme_toggle_button(ui, &p, self.theme()) {
                     toggle_theme = true;
                 }
                 if show_version {
@@ -1158,11 +1166,15 @@ impl VviseApp {
         }
         ui.add_space(10.0);
 
-        if style != self.active_background_style() {
-            match self.theme {
-                ThemeMode::Dark => self.bg_style_dark = style,
-                ThemeMode::Light => self.bg_style_light = style,
-            }
+        if style != self.bg_style {
+            self.bg_style = style;
+        }
+        if toggle_theme {
+            self.bg_style = self.theme().toggled().default_background();
+        }
+        if self.theme() != p.theme {
+            apply_theme(ctx, self.bg_style);
+            ctx.request_repaint();
         }
         if has_background {
             self.background_opacity = opacity;
@@ -1173,11 +1185,6 @@ impl VviseApp {
         }
         if pick_background {
             self.pick_background_image(ctx);
-        }
-        if toggle_theme {
-            self.theme = self.theme.toggled();
-            apply_theme(ctx, self.theme);
-            ctx.request_repaint();
         }
     }
 
@@ -1948,8 +1955,8 @@ fn paint_progress_bar(painter: &egui::Painter, rect: Rect, fraction: f32, p: &Pa
     );
 }
 
-fn apply_theme(ctx: &egui::Context, theme: ThemeMode) {
-    let p = Palette::for_theme(theme);
+fn apply_theme(ctx: &egui::Context, style: BackgroundStyle) {
+    let p = Palette::for_style(style);
     ctx.set_theme(egui::ThemePreference::Dark);
     ctx.style_mut_of(egui::Theme::Dark, |style| {
         style.spacing.item_spacing = vec2(9.0, 5.0);
@@ -2649,7 +2656,7 @@ fn paint_background(
     texture: &egui::TextureHandle,
     background: Option<(&egui::TextureHandle, u8)>,
 ) {
-    let base = style.base_color_for(p.theme);
+    let base = style.base_color();
     painter.rect_filled(rect, CornerRadius::ZERO, base);
     let tile_uv = Rect::from_min_size(Pos2::ZERO, rect.size() / GRAIN_TILE);
     painter.image(texture.id(), rect, tile_uv, Color32::WHITE);
@@ -2698,7 +2705,7 @@ impl eframe::App for VviseApp {
         }
 
         let p = self.palette();
-        let background_style = self.active_background_style();
+        let background_style = self.bg_style;
         let background_texture = self.background_texture().clone();
         let background_image = self.background_image.clone();
         let background_opacity = self.background_opacity;
@@ -3029,7 +3036,7 @@ mod tests {
 
         let light = Palette::for_theme(ThemeMode::Light);
         assert_eq!(light.theme, ThemeMode::Light);
-        assert_eq!(light.bg, Color32::from_rgb(0xF4, 0xF4, 0xF6));
+        assert_eq!(light.bg, Color32::from_rgb(0xDC, 0xDC, 0xE0));
         assert_eq!(light.panel, Color32::from_rgb(0xFF, 0xFF, 0xFF));
         assert_eq!(light.border, Color32::from_rgb(0xCB, 0xD5, 0xE1));
         assert_eq!(light.text, Color32::from_rgb(0x09, 0x09, 0x0B));
@@ -3037,6 +3044,26 @@ mod tests {
         assert_eq!(light.accent_hover, Color32::from_rgb(0xF4, 0x3F, 0x5E));
         assert_eq!(light.accent_dark, Color32::from_rgb(0x88, 0x13, 0x37));
         assert_eq!(light.card_bracket, Color32::from_rgb(0xE1, 0x1D, 0x48));
+    }
+
+    #[test]
+    fn void_dust_uses_deep_obsidian_panels_and_borders() {
+        let gray = Palette::for_style(BackgroundStyle::DirtyGray);
+        let void = Palette::for_style(BackgroundStyle::VoidDust);
+        assert_eq!(void.theme, ThemeMode::Dark);
+        assert_eq!(void.panel, Color32::from_rgb(0x0D, 0x0D, 0x11));
+        assert_eq!(void.border, Color32::from_rgb(0x26, 0x26, 0x2E));
+        assert_eq!(void.bg, Color32::from_rgb(0x0B, 0x0B, 0x0D));
+        let luma = |c: Color32| u32::from(c.r()) + u32::from(c.g()) + u32::from(c.b());
+        assert!(luma(void.panel) < luma(gray.panel));
+        assert!(luma(void.border) < luma(gray.border));
+        assert!(luma(void.field_bg) < luma(gray.field_bg));
+        assert!(luma(void.border_soft) < luma(gray.border_soft));
+        assert_eq!(void.accent, gray.accent);
+        // Non-void dark presets keep the standard charcoal palette.
+        for style in [BackgroundStyle::DirtyGray, BackgroundStyle::MicroGrid] {
+            assert_eq!(Palette::for_style(style).panel, gray.panel);
+        }
     }
 
     #[test]
@@ -3051,6 +3078,30 @@ mod tests {
         );
         assert_eq!(
             ThemeMode::Light.default_background(),
+            BackgroundStyle::DirtySnow
+        );
+        // Presets own their foreground theme so the two controls stay synced.
+        assert_eq!(BackgroundStyle::DirtySnow.theme(), ThemeMode::Light);
+        for style in [
+            BackgroundStyle::DirtyGray,
+            BackgroundStyle::VoidDust,
+            BackgroundStyle::MicroGrid,
+        ] {
+            assert_eq!(style.theme(), ThemeMode::Dark);
+        }
+        // Toggling the icon jumps straight to the other theme's canonical preset.
+        assert_eq!(
+            BackgroundStyle::DirtySnow
+                .theme()
+                .toggled()
+                .default_background(),
+            BackgroundStyle::DirtyGray
+        );
+        assert_eq!(
+            BackgroundStyle::VoidDust
+                .theme()
+                .toggled()
+                .default_background(),
             BackgroundStyle::DirtySnow
         );
     }
@@ -3068,23 +3119,15 @@ mod tests {
         );
         assert_eq!(
             BackgroundStyle::DirtySnow.base_color(),
-            Color32::from_rgb(0xE4, 0xE4, 0xE7)
+            Color32::from_rgb(0xDC, 0xDC, 0xE0)
         );
         assert_eq!(
             BackgroundStyle::MicroGrid.base_color(),
             Color32::from_rgb(0x1A, 0x1A, 0x1E)
         );
         assert_eq!(
-            BackgroundStyle::DirtySnow.base_color_for(ThemeMode::Dark),
-            Color32::from_rgb(0xE4, 0xE4, 0xE7)
-        );
-        assert_eq!(
-            BackgroundStyle::DirtySnow.base_color_for(ThemeMode::Light),
-            LIGHT_CANVAS
-        );
-        assert_eq!(
-            BackgroundStyle::DirtyGray.base_color_for(ThemeMode::Light),
-            Color32::from_rgb(0x20, 0x20, 0x24)
+            Palette::for_style(BackgroundStyle::DirtySnow).bg,
+            BackgroundStyle::DirtySnow.base_color()
         );
         for style in BackgroundStyle::ALL {
             assert!(style.overlay_alpha() > 0);
@@ -3104,22 +3147,23 @@ mod tests {
     }
 
     #[test]
-    fn canvas_luminance_distinguishes_light_and_dark_presets() {
-        assert!(color_image_luma(&generate_light_snow_texture()) > 0.8);
-        assert!(color_image_luma(&generate_background_texture(BackgroundStyle::DirtySnow)) > 0.7);
+    fn preset_luminance_matches_its_foreground_theme() {
+        let snow_luma = mean_luma(&generate_background_texture(BackgroundStyle::DirtySnow));
+        assert!(
+            (160.0..220.0).contains(&snow_luma),
+            "dirty snow luma {snow_luma}"
+        );
         for style in [
             BackgroundStyle::DirtyGray,
             BackgroundStyle::VoidDust,
             BackgroundStyle::MicroGrid,
         ] {
-            assert!(
-                color_image_luma(&generate_background_texture(style)) < 0.25,
-                "{}",
-                style.label()
-            );
+            let luma = mean_luma(&generate_background_texture(style));
+            assert!(luma < 60.0, "{} luma {luma}", style.label());
+            assert_eq!(style.theme(), ThemeMode::Dark);
         }
-        let dark_gray = color_image_luma(&generate_background_texture(BackgroundStyle::DirtyGray));
-        assert!(dark_gray < 0.25);
+        let light_bg = Palette::for_style(BackgroundStyle::DirtySnow).bg;
+        assert!(u32::from(light_bg.r()) + u32::from(light_bg.g()) + u32::from(light_bg.b()) > 500);
     }
 
     #[test]
@@ -3138,7 +3182,6 @@ mod tests {
             assert_eq!(texture.resolution(), [256, 256]);
             assert_eq!(texture.pixels().len(), GRAIN_SIZE * GRAIN_SIZE);
             assert_eq!(texture, generate_background_texture(style));
-            assert_ne!(texture, generate_light_snow_texture());
             textures.push(texture);
         }
         for left in 0..textures.len() {
@@ -3146,8 +3189,6 @@ mod tests {
                 assert_ne!(textures[left], textures[right]);
             }
         }
-        let light_snow = generate_light_snow_texture();
-        assert_eq!(light_snow, generate_light_snow_texture());
     }
 
     #[test]
@@ -3237,41 +3278,92 @@ mod tests {
     }
 
     #[test]
-    fn dirty_snow_and_light_canvas_are_off_white_with_subtle_dark_grit() {
+    fn dirty_snow_is_gritty_frozen_ash_and_slush() {
         let snow = generate_background_texture(BackgroundStyle::DirtySnow);
-        let light_snow = generate_light_snow_texture();
-        let snow_luma = mean_luma(&snow);
-        let light_luma = mean_luma(&light_snow);
+        let average_luma = mean_luma(&snow);
         assert!(
-            (222.0..232.0).contains(&snow_luma),
-            "dirty snow luma {snow_luma}"
-        );
-        assert!(
-            (238.0..248.0).contains(&light_luma),
-            "light snow luma {light_luma}"
+            (150.0..205.0).contains(&average_luma),
+            "dirty snow luma {average_luma}"
         );
 
-        for image in [&snow, &light_snow] {
-            let total = image.pixels().len();
-            let mut dark_grit = 0usize;
-            let mut bright = 0usize;
-            let mut min_luma = u32::MAX;
-            for pixel in image.pixels() {
-                assert!(pixel_has_no_warm_cast(pixel));
-                let luma = u32::from(pixel.r()) + u32::from(pixel.g()) + u32::from(pixel.b());
-                min_luma = min_luma.min(luma);
-                if pixel.r() < 180 {
-                    dark_grit += 1;
-                }
-                if pixel.r() >= 200 {
-                    bright += 1;
-                }
+        let mut near_base = 0usize;
+        let mut ash_grime = 0usize;
+        let mut sludge_grime = 0usize;
+        let mut dark_grit = 0usize;
+        let mut min_luma = u32::MAX;
+        let mut max_luma = 0u32;
+        for pixel in snow.pixels() {
+            assert!(pixel_has_no_warm_cast(pixel));
+            let luma = u32::from(pixel.r()) + u32::from(pixel.g()) + u32::from(pixel.b());
+            min_luma = min_luma.min(luma);
+            max_luma = max_luma.max(luma);
+            if pixel.r() >= 205 {
+                near_base += 1;
+            } else if pixel.r() >= 130 {
+                ash_grime += 1;
+            } else if pixel.r() >= 95 {
+                sludge_grime += 1;
+            } else {
+                dark_grit += 1;
             }
-            assert!(min_luma < 360);
-            assert!((80..1600).contains(&dark_grit), "dark grit {dark_grit}");
-            assert!(dark_grit as f64 / (total as f64) < 0.05);
-            assert!(bright as f64 / (total as f64) > 0.95);
         }
+        let total = snow.pixels().len() as f64;
+        assert!(max_luma >= 630, "bright snow base missing: {max_luma}");
+        assert!(min_luma < 240, "dark grit missing: {min_luma}");
+        assert!(
+            near_base as f64 / total > 0.20 && near_base as f64 / total < 0.75,
+            "base share {}",
+            near_base as f64 / total
+        );
+        assert!(
+            ash_grime as f64 / total > 0.10,
+            "ash grime share {}",
+            ash_grime as f64 / total
+        );
+        assert!(
+            sludge_grime as f64 / total > 0.04,
+            "sludge grime share {}",
+            sludge_grime as f64 / total
+        );
+        assert!(
+            dark_grit > 300,
+            "fine dark grit speckles missing: {dark_grit}"
+        );
+
+        // Multi-scale blotches make 16px tile averages vary dramatically.
+        let mut block_means = Vec::new();
+        for by in 0..16 {
+            for bx in 0..16 {
+                let mut sum = 0u64;
+                for y in 0..16 {
+                    for x in 0..16 {
+                        let pixel = snow.pixels()[(by * 16 + y) * GRAIN_SIZE + bx * 16 + x];
+                        sum += u64::from(pixel.r()) + u64::from(pixel.g()) + u64::from(pixel.b());
+                    }
+                }
+                block_means.push(sum as f64 / (16.0 * 16.0 * 3.0));
+            }
+        }
+        let block_min = block_means.iter().cloned().fold(f64::INFINITY, f64::min);
+        let block_max = block_means
+            .iter()
+            .cloned()
+            .fold(f64::NEG_INFINITY, f64::max);
+        let block_mean = block_means.iter().sum::<f64>() / block_means.len() as f64;
+        let block_var = block_means
+            .iter()
+            .map(|mean| (mean - block_mean).powi(2))
+            .sum::<f64>()
+            / block_means.len() as f64;
+        assert!(
+            block_max - block_min > 60.0,
+            "blotch range {block_min:.1}..{block_max:.1}"
+        );
+        assert!(
+            block_var.sqrt() > 12.0,
+            "blotch stddev {}",
+            block_var.sqrt()
+        );
     }
 
     #[test]
