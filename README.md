@@ -4,8 +4,8 @@
 
 ### Too big to send? Squeeze it to size.
 
-A fast, private video compressor for Windows.<br>
-Drop in a clip, set a size limit, press **Compress**.
+A fast, private video compressor app for Windows(for now).
+Drop in a clip, set a size limit, press Compress.
 
 [**⬇ Download for Windows (x64)**](https://github.com/Jos4ke001/VVise/releases/latest)
 
