@@ -16,13 +16,19 @@ use crate::compress::{self, CompressOptions, ProgressSink};
 use crate::probe;
 
 const TWO_COLUMN_MIN_WIDTH: f32 = 720.0;
-const COLUMN_GAP: f32 = 12.0;
-const BRACKET_ARM: f32 = 9.0;
+const COLUMN_GAP: f32 = 14.0;
+const LEFT_COLUMN_FRACTION: f32 = 0.54;
+const BRACKET_ARM: f32 = 10.0;
+const RIGHT_COLUMN_SCROLL_THRESHOLD: f32 = 540.0;
 const GRAIN_SIZE: usize = 256;
 const GRAIN_TILE: f32 = GRAIN_SIZE as f32;
-const STATUS_BAR_HEIGHT: f32 = 24.0;
-const MAX_CONTAINER_WIDTH: f32 = 900.0;
-const MAX_CONTAINER_HEIGHT: f32 = 560.0;
+const STATUS_BAR_HEIGHT: f32 = 28.0;
+const MAX_CONTAINER_WIDTH: f32 = 1080.0;
+const MAX_CONTAINER_HEIGHT: f32 = 660.0;
+
+fn background_overlay() -> Color32 {
+    Color32::from_rgba_unmultiplied(18, 18, 22, 185)
+}
 
 // VVise industrial palette: weathered dirty gray, recessed charcoal panels,
 // sharp gunmetal borders, and blood-crimson accents.
@@ -78,6 +84,51 @@ fn container_rect(full: Rect) -> Rect {
     let width = available.width().clamp(0.0, MAX_CONTAINER_WIDTH);
     let height = available.height().clamp(0.0, MAX_CONTAINER_HEIGHT);
     Rect::from_center_size(full.center(), vec2(width, height))
+}
+
+fn column_widths(total_width: f32) -> (f32, f32) {
+    let usable = (total_width - COLUMN_GAP).max(0.0);
+    let left = (usable * LEFT_COLUMN_FRACTION).floor();
+    let right = (usable - left).max(0.0);
+    (left, right)
+}
+
+fn aspect_fill_uv(image_size: Vec2, rect_size: Vec2) -> Rect {
+    let full = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+    if image_size.x <= 0.0 || image_size.y <= 0.0 || rect_size.x <= 0.0 || rect_size.y <= 0.0 {
+        return full;
+    }
+    let image_aspect = image_size.x / image_size.y;
+    let rect_aspect = rect_size.x / rect_size.y;
+    if image_aspect > rect_aspect {
+        let visible = rect_aspect / image_aspect;
+        let margin = (1.0 - visible) * 0.5;
+        Rect::from_min_max(pos2(margin, 0.0), pos2(1.0 - margin, 1.0))
+    } else {
+        let visible = image_aspect / rect_aspect;
+        let margin = (1.0 - visible) * 0.5;
+        Rect::from_min_max(pos2(0.0, margin), pos2(1.0, 1.0 - margin))
+    }
+}
+
+fn decode_background_image(bytes: &[u8], max_side: u32) -> Result<egui::ColorImage, String> {
+    let mut decoded = image::load_from_memory(bytes).map_err(|error| error.to_string())?;
+    if decoded.width() > max_side || decoded.height() > max_side {
+        decoded = decoded.resize(
+            max_side.max(1),
+            max_side.max(1),
+            image::imageops::FilterType::Triangle,
+        );
+    }
+    let rgba = decoded.to_rgba8();
+    let (width, height) = rgba.dimensions();
+    if width == 0 || height == 0 {
+        return Err("Image contains no pixels.".to_string());
+    }
+    Ok(egui::ColorImage::from_rgba_unmultiplied(
+        [width as usize, height as usize],
+        rgba.as_raw(),
+    ))
 }
 
 fn format_bytes(bytes: u64) -> String {
@@ -154,6 +205,7 @@ enum WorkerMessage {
 
 struct VviseApp {
     grain: egui::TextureHandle,
+    background_image: Option<egui::TextureHandle>,
     input_path: Option<PathBuf>,
     source: Option<SourceMedia>,
     output_file_name: String,
@@ -251,7 +303,7 @@ pub fn run() -> ExitCode {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("VVise")
-            .with_inner_size([760.0, 580.0])
+            .with_inner_size([1000.0, 680.0])
             .with_min_inner_size([460.0, 520.0]),
         ..Default::default()
     };
@@ -283,6 +335,7 @@ impl VviseApp {
         );
         Self {
             grain,
+            background_image: None,
             input_path: None,
             source: None,
             output_file_name: String::new(),
@@ -403,6 +456,38 @@ impl VviseApp {
         }
     }
 
+    fn pick_background_image(&mut self, ctx: &egui::Context) {
+        let Some(path) = rfd::FileDialog::new()
+            .set_title("Choose background image")
+            .add_filter("Image files", &["png", "jpg", "jpeg", "webp"])
+            .pick_file()
+        else {
+            return;
+        };
+        let outcome = fs::read(&path)
+            .map_err(|error| format!("{}: {error}", path.display()))
+            .and_then(|bytes| {
+                let max_side = ctx.input(|input| input.max_texture_side).clamp(256, 4096) as u32;
+                decode_background_image(&bytes, max_side)
+            });
+        match outcome {
+            Ok(image) => {
+                self.background_image = Some(ctx.load_texture(
+                    "vvise_background_image",
+                    image,
+                    egui::TextureOptions::LINEAR,
+                ));
+            }
+            Err(message) => {
+                rfd::MessageDialog::new()
+                    .set_level(rfd::MessageLevel::Error)
+                    .set_title("VVise")
+                    .set_description(format!("Could not load background image:\n{message}"))
+                    .show();
+            }
+        }
+    }
+
     fn output_path(&self) -> Result<PathBuf, String> {
         let file_name = validate_output_filename(&self.output_file_name)?;
         let folder = self
@@ -469,39 +554,65 @@ impl VviseApp {
     }
 }
 impl VviseApp {
-    fn draw_header(&self, ui: &mut egui::Ui) {
+    fn draw_header(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui.spacing_mut().item_spacing.y = 0.0;
+        let mut pick_background = false;
+        let mut reset_background = false;
+        let available_width = ui.available_width();
+        let wide = available_width >= 700.0;
+        let show_version = available_width >= 540.0;
         ui.horizontal(|ui| {
-            let (mark_rect, _) = ui.allocate_exact_size(vec2(5.0, 30.0), egui::Sense::hover());
+            let (mark_rect, _) = ui.allocate_exact_size(vec2(6.0, 36.0), egui::Sense::hover());
             let painter = ui.painter();
             painter.rect_filled(mark_rect, CornerRadius::ZERO, ACCENT);
             painter.rect_filled(
                 Rect::from_min_max(
-                    pos2(mark_rect.left(), mark_rect.bottom() - 9.0),
+                    pos2(mark_rect.left(), mark_rect.bottom() - 11.0),
                     mark_rect.max,
                 ),
                 CornerRadius::ZERO,
                 ACCENT_DARK,
             );
-            ui.add_space(4.0);
-            ui.label(mono("VVise", 22.0, TEXT).strong());
-            ui.add_space(2.0);
-            ui.label(mono("H.264 Video Compression", 9.5, MUTED));
+            ui.add_space(5.0);
+            ui.label(mono("VVise", 26.0, TEXT).strong());
+            if wide {
+                ui.add_space(3.0);
+                ui.label(mono("H.264 Video Compression", 11.0, MUTED));
+            }
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                ui.label(mono(format!("v{}", env!("CARGO_PKG_VERSION")), 8.5, MUTED));
+                if show_version {
+                    ui.label(mono(format!("v{}", env!("CARGO_PKG_VERSION")), 10.0, MUTED));
+                    ui.add_space(4.0);
+                }
+                if self.background_image.is_some() {
+                    if header_button(ui, "Reset", 64.0).clicked() {
+                        reset_background = true;
+                    }
+                    ui.add_space(4.0);
+                }
+                if header_button(ui, "Background Image...", 150.0).clicked() {
+                    pick_background = true;
+                }
             });
         });
-        ui.add_space(5.0);
+        ui.add_space(6.0);
         let (rule_rect, _) =
             ui.allocate_exact_size(vec2(ui.available_width(), 1.0), egui::Sense::hover());
         let painter = ui.painter();
         painter.rect_filled(rule_rect, CornerRadius::ZERO, BORDER);
         painter.rect_filled(
-            Rect::from_min_size(rule_rect.min, vec2(72.0, 1.0)),
+            Rect::from_min_size(rule_rect.min, vec2(84.0, 1.0)),
             CornerRadius::ZERO,
             ACCENT,
         );
-        ui.add_space(8.0);
+        ui.add_space(10.0);
+
+        if reset_background {
+            self.background_image = None;
+        }
+        if pick_background {
+            self.pick_background_image(ctx);
+        }
     }
 
     fn draw_drop_zone(&mut self, ui: &mut egui::Ui, height: f32) {
@@ -553,19 +664,19 @@ impl VviseApp {
         } else {
             MUTED
         };
-        let marker = Rect::from_min_size(rect.min + vec2(12.0, 12.0), vec2(5.0, 5.0));
+        let marker = Rect::from_min_size(rect.min + vec2(14.0, 14.0), vec2(6.0, 6.0));
         painter.rect_filled(marker, CornerRadius::ZERO, bracket);
         painter.text(
-            rect.min + vec2(22.0, 9.5),
+            rect.min + vec2(26.0, 11.0),
             Align2::LEFT_TOP,
             "INPUT",
-            FontId::monospace(9.0),
+            FontId::monospace(10.5),
             tag_color,
         );
 
         // Multi-ring crimson crosshair.
-        let compact = rect.height() < 212.0;
-        let radius = (rect.height() * 0.19).clamp(26.0, 104.0);
+        let compact = rect.height() < 248.0;
+        let radius = (rect.height() * 0.19).clamp(30.0, 122.0);
         let center = pos2(rect.center().x, rect.top() + rect.height() * 0.41);
         let hot = if active {
             ACCENT_HOT
@@ -630,7 +741,7 @@ impl VviseApp {
             let dir = vec2(dx, dy);
             painter.line_segment([center + dir * inner_gap, center + dir * reach], arm);
         }
-        let tick_outer = radius + if compact { 10.0 } else { 14.0 };
+        let tick_outer = radius + if compact { 12.0 } else { 16.0 };
         for (dx, dy) in [(1.0f32, 0.0f32), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
             let dir = vec2(dx, dy);
             painter.line_segment(
@@ -687,12 +798,12 @@ impl VviseApp {
         } else {
             Color32::from_rgb(0x5A, 0x1D, 0x24)
         };
-        let text_y_top = rect.top() + if compact { 24.0 } else { 32.0 };
-        let text_y_bottom = rect.bottom() - if compact { 28.0 } else { 36.0 };
-        let left_x = rect.left() + 12.0;
-        let right_x = rect.right() - 12.0;
+        let text_y_top = rect.top() + if compact { 28.0 } else { 37.0 };
+        let text_y_bottom = rect.bottom() - if compact { 32.0 } else { 42.0 };
+        let left_x = rect.left() + 14.0;
+        let right_x = rect.right() - 14.0;
         let diag = radius * 0.707_106_77;
-        let callout_font = if compact { 8.2 } else { 8.8 };
+        let callout_font = if compact { 9.6 } else { 10.3 };
         for spec in [
             CalloutSpec {
                 anchor: center + vec2(-diag, -diag),
@@ -734,15 +845,15 @@ impl VviseApp {
             draw_herschel_callout(painter, &spec);
         }
 
-        let large = !compact && rect.height() >= 320.0;
+        let large = !compact && rect.height() >= 375.0;
         let title_size = if compact {
-            12.5
-        } else if large {
-            17.0
-        } else {
             14.5
+        } else if large {
+            20.0
+        } else {
+            17.0
         };
-        let max_chars = ((rect.width() - 36.0) / (title_size * 0.61)).max(10.0) as usize;
+        let max_chars = ((rect.width() - 42.0) / (title_size * 0.61)).max(10.0) as usize;
         let title = match &self.input_path {
             Some(path) => elide(
                 &path
@@ -761,7 +872,7 @@ impl VviseApp {
             "Click or drag to select a video"
         };
         let title_color = if loaded || active { ACCENT_HOT } else { TEXT };
-        let title_y = center.y + radius + if compact { 12.0 } else { 18.0 };
+        let title_y = center.y + radius + if compact { 14.0 } else { 21.0 };
         painter.text(
             pos2(center.x, title_y),
             Align2::CENTER_CENTER,
@@ -774,21 +885,21 @@ impl VviseApp {
                 center.x,
                 title_y
                     + if compact {
-                        14.0
-                    } else if large {
-                        19.0
-                    } else {
                         16.0
+                    } else if large {
+                        22.0
+                    } else {
+                        19.0
                     },
             ),
             Align2::CENTER_CENTER,
             subtitle,
             FontId::monospace(if compact {
-                8.0
+                9.4
             } else if large {
-                9.5
+                11.0
             } else {
-                8.5
+                10.0
             }),
             MUTED,
         );
@@ -809,7 +920,7 @@ impl VviseApp {
         tactical_card(ui, ACCENT_DARK, |ui| {
             ui.set_min_width(ui.available_width());
             section_heading(ui, "OUTPUT");
-            ui.label(mono("OUTPUT FILENAME", 8.5, MUTED));
+            ui.label(mono("OUTPUT FILENAME", 10.0, MUTED));
             let hint = if has_input {
                 "output_vvise.mp4"
             } else {
@@ -827,14 +938,14 @@ impl VviseApp {
                         egui::TextEdit::singleline(&mut self.output_file_name)
                             .hint_text(hint)
                             .desired_width(f32::INFINITY)
-                            .margin(egui::Margin::symmetric(8, 5))
+                            .margin(egui::Margin::symmetric(10, 6))
                             .font(egui::TextStyle::Monospace),
                     )
                 })
                 .inner;
             filename_changed = response.changed();
 
-            ui.add_space(2.0);
+            ui.add_space(3.0);
             let has_folder = self.output_folder.is_some();
             let folder_text = self
                 .output_folder
@@ -842,17 +953,18 @@ impl VviseApp {
                 .map(|folder| folder.display().to_string())
                 .unwrap_or_else(|| "Select a video file first".to_string());
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                ui.label(mono("SAVE FOLDER", 8.5, MUTED));
+                ui.spacing_mut().item_spacing.x = 7.0;
+                ui.label(mono("SAVE FOLDER", 10.0, MUTED));
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                    let change = egui::Button::new(mono("Change...", 9.5, TEXT))
+                    let change = egui::Button::new(mono("Change...", 11.0, TEXT))
                         .corner_radius(CornerRadius::ZERO)
-                        .min_size(vec2(68.0, 22.0));
+                        .min_size(vec2(80.0, 26.0));
                     if ui.add_enabled(editable, change).clicked() {
                         change_folder = true;
                     }
-                    ui.add_space(2.0);
-                    let label = ui.add(egui::Label::new(mono(&folder_text, 9.0, MUTED)).truncate());
+                    ui.add_space(3.0);
+                    let label =
+                        ui.add(egui::Label::new(mono(&folder_text, 10.5, MUTED)).truncate());
                     if has_folder {
                         label.on_hover_text(folder_text);
                     }
@@ -874,8 +986,8 @@ impl VviseApp {
             ui.set_min_width(ui.available_width());
             section_heading(ui, "ENCODING MODE");
 
-            let gap = 6.0;
-            let tab_width = ((ui.available_width() - gap) / 2.0).max(80.0);
+            let gap = 7.0;
+            let tab_width = ((ui.available_width() - gap) / 2.0).max(88.0);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = gap;
                 if mode_button(
@@ -883,7 +995,7 @@ impl VviseApp {
                     "TARGET SIZE",
                     self.mode == InputMode::TargetSize,
                     tab_width,
-                    25.0,
+                    30.0,
                     !working,
                 ) {
                     self.mode = InputMode::TargetSize;
@@ -893,7 +1005,7 @@ impl VviseApp {
                     "QUALITY (CRF)",
                     self.mode == InputMode::Quality,
                     tab_width,
-                    25.0,
+                    30.0,
                     !working,
                 ) {
                     self.mode = InputMode::Quality;
@@ -902,11 +1014,11 @@ impl VviseApp {
 
             match self.mode {
                 InputMode::TargetSize => {
-                    ui.label(mono("TARGET SIZE", 10.0, TEXT).strong());
+                    ui.label(mono("TARGET SIZE", 12.0, TEXT).strong());
                     let field_width = ui.available_width();
                     ui.scope(|ui| {
                         let style = ui.style_mut();
-                        style.override_font_id = Some(FontId::monospace(14.0));
+                        style.override_font_id = Some(FontId::monospace(16.5));
                         let widgets = &mut style.visuals.widgets;
                         widgets.inactive.weak_bg_fill = FIELD_BG;
                         widgets.hovered.weak_bg_fill = CARD_ALT;
@@ -922,16 +1034,16 @@ impl VviseApp {
                                 .min_decimals(1)
                                 .max_decimals(2)
                                 .suffix(" MB")
-                                .min_size(vec2(field_width, 30.0)),
+                                .min_size(vec2(field_width, 36.0)),
                         );
                     });
-                    ui.label(mono("Two-pass H.264 with strict size check.", 8.5, MUTED));
+                    ui.label(mono("Two-pass H.264 with strict size check.", 10.0, MUTED));
                 }
                 InputMode::Quality => {
                     ui.horizontal(|ui| {
-                        ui.label(mono(format!("CRF {}", self.crf), 12.0, TEXT).strong());
+                        ui.label(mono(format!("CRF {}", self.crf), 14.0, TEXT).strong());
                         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                            ui.label(mono("18 = higher quality, 35 = smaller file", 8.0, MUTED));
+                            ui.label(mono("18 = higher quality, 35 = smaller file", 9.5, MUTED));
                         });
                     });
                     let slider_width = ui.available_width();
@@ -946,20 +1058,20 @@ impl VviseApp {
                     });
                     ui.label(mono(
                         "Lower CRF keeps more quality and makes a larger file.",
-                        8.5,
+                        10.0,
                         MUTED,
                     ));
                 }
             }
 
-            ui.add_space(1.0);
+            ui.add_space(2.0);
             let (rule_rect, _) =
                 ui.allocate_exact_size(vec2(ui.available_width(), 1.0), egui::Sense::hover());
             ui.painter()
                 .rect_filled(rule_rect, CornerRadius::ZERO, BORDER_SOFT);
             ui.add_enabled(
                 !working,
-                egui::Checkbox::new(&mut self.use_gpu, mono("Use GPU acceleration", 10.0, TEXT)),
+                egui::Checkbox::new(&mut self.use_gpu, mono("Use GPU acceleration", 12.0, TEXT)),
             );
             if self.use_gpu {
                 let note = match self.mode {
@@ -970,7 +1082,7 @@ impl VviseApp {
                         "Probes NVENC, AMF, or QSV, then falls back to libx264 if needed."
                     }
                 };
-                ui.label(mono(note, 8.5, MUTED));
+                ui.label(mono(note, 10.0, MUTED));
             }
         });
     }
@@ -982,8 +1094,8 @@ impl VviseApp {
             ui.set_min_width(ui.available_width());
             section_heading(ui, "RESOLUTION");
 
-            let gap = 6.0;
-            let tab_width = ((ui.available_width() - gap * 3.0) / 4.0).max(44.0);
+            let gap = 7.0;
+            let tab_width = ((ui.available_width() - gap * 3.0) / 4.0).max(50.0);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = gap;
                 for percent in [100u8, 75, 50, 25] {
@@ -993,7 +1105,7 @@ impl VviseApp {
                         &label,
                         self.resolution_percent == percent,
                         tab_width,
-                        25.0,
+                        30.0,
                         !working,
                     ) {
                         self.resolution_percent = percent;
@@ -1009,7 +1121,7 @@ impl VviseApp {
                 None if self.resolution_percent >= 100 => "Output: source resolution".to_string(),
                 None => format!("Output: {}% of source resolution", self.resolution_percent),
             };
-            ui.label(mono(note, 8.5, MUTED));
+            ui.label(mono(note, 10.0, MUTED));
         });
     }
 
@@ -1026,7 +1138,7 @@ impl VviseApp {
             &label,
             enabled,
             vec2(ui.available_width(), height),
-            if working { 13.0 } else { 15.0 },
+            if working { 15.0 } else { 18.0 },
         ) {
             self.start_compression(ctx);
         }
@@ -1036,22 +1148,22 @@ impl VviseApp {
         let percent = self.displayed_progress.clamp(0.0, 1.0) * 100.0;
         tactical_card(ui, ACCENT, |ui| {
             ui.set_min_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 4.0;
+            ui.spacing_mut().item_spacing.y = 5.0;
             ui.horizontal(|ui| {
-                ui.label(mono("ENCODING", 9.0, MUTED).strong());
+                ui.label(mono("ENCODING", 10.5, MUTED).strong());
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(mono(format!("{percent:.0}%"), 12.0, ACCENT_HOT).strong());
+                    ui.label(mono(format!("{percent:.0}%"), 14.0, ACCENT_HOT).strong());
                 });
             });
             let (bar, _) =
-                ui.allocate_exact_size(vec2(ui.available_width(), 10.0), egui::Sense::hover());
+                ui.allocate_exact_size(vec2(ui.available_width(), 12.0), egui::Sense::hover());
             paint_progress_bar(ui.painter(), bar, self.displayed_progress);
             let label = if self.status_label.trim().is_empty() {
                 "Preparing...".to_string()
             } else {
                 self.status_label.clone()
             };
-            ui.add(egui::Label::new(mono(label, 8.5, MUTED)).truncate());
+            ui.add(egui::Label::new(mono(label, 10.0, MUTED)).truncate());
         });
     }
 }
@@ -1059,19 +1171,19 @@ impl VviseApp {
 fn draw_done(ui: &mut egui::Ui, result: &JobResult) {
     tactical_card(ui, ACCENT, |ui| {
         ui.set_min_width(ui.available_width());
-        ui.spacing_mut().item_spacing.y = 4.0;
+        ui.spacing_mut().item_spacing.y = 5.0;
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            ui.label(mono("COMPLETE", 9.5, ACCENT_HOT).strong());
+            ui.spacing_mut().item_spacing.x = 5.0;
+            ui.label(mono("COMPLETE", 11.0, ACCENT_HOT).strong());
             if result.input_bytes > 0 {
                 let ratio = result.output_bytes as f64 / result.input_bytes as f64 * 100.0;
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(mono(format!("{ratio:.1}% of original"), 8.5, MUTED));
+                    ui.label(mono(format!("{ratio:.1}% of original"), 10.0, MUTED));
                 });
             }
         });
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
+            ui.spacing_mut().item_spacing.x = 7.0;
             ui.label(
                 mono(
                     format!(
@@ -1079,15 +1191,15 @@ fn draw_done(ui: &mut egui::Ui, result: &JobResult) {
                         format_bytes(result.input_bytes),
                         format_bytes(result.output_bytes)
                     ),
-                    11.5,
+                    13.5,
                     TEXT,
                 )
                 .strong(),
             );
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                let open = egui::Button::new(mono("Open Output Folder", 8.5, TEXT))
+                let open = egui::Button::new(mono("Open Output Folder", 10.0, TEXT))
                     .corner_radius(CornerRadius::ZERO)
-                    .min_size(vec2(132.0, 24.0));
+                    .min_size(vec2(154.0, 28.0));
                 if ui.add(open).clicked() {
                     open_output_folder(&result.output);
                 }
@@ -1099,7 +1211,7 @@ fn draw_done(ui: &mut egui::Ui, result: &JobResult) {
             result.method.clone()
         };
         let detail = format!("{method} // {}", result.output.display());
-        let detail_label = ui.add(egui::Label::new(mono(&detail, 8.0, MUTED)).truncate());
+        let detail_label = ui.add(egui::Label::new(mono(&detail, 9.5, MUTED)).truncate());
         detail_label.on_hover_text(detail);
     });
 }
@@ -1109,17 +1221,17 @@ fn draw_error(ui: &mut egui::Ui, message: &str) {
         .fill(ERROR_FILL)
         .stroke(Stroke::new(1.0, ERROR_BORDER))
         .corner_radius(CornerRadius::ZERO)
-        .inner_margin(egui::Margin::symmetric(10, 8))
+        .inner_margin(egui::Margin::symmetric(12, 9))
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 3.0;
+            ui.spacing_mut().item_spacing.y = 4.0;
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                ui.label(mono("ERROR", 9.5, ACCENT).strong());
-                ui.label(mono("COMPRESSION FAILED", 10.0, ERROR).strong());
+                ui.spacing_mut().item_spacing.x = 5.0;
+                ui.label(mono("ERROR", 11.0, ACCENT).strong());
+                ui.label(mono("COMPRESSION FAILED", 12.0, ERROR).strong());
             });
             let clipped = elide(message, 150);
-            let label = ui.add(egui::Label::new(mono(&clipped, 8.8, TEXT)).wrap());
+            let label = ui.add(egui::Label::new(mono(&clipped, 10.3, TEXT)).wrap());
             if clipped != message {
                 label.on_hover_text(message);
             }
@@ -1161,7 +1273,7 @@ fn draw_herschel_callout(painter: &egui::Painter, spec: &CalloutSpec) {
     let val_galley = painter.layout_no_wrap(spec.value.clone(), font, spec.value_color);
     let tag_w = tag_galley.size().x;
     let val_w = val_galley.size().x;
-    let gap = 6.0;
+    let gap = 7.0;
     let total = tag_w + gap + val_w;
     let text_h = tag_galley.size().y;
     let text_x = match spec.side {
@@ -1169,7 +1281,7 @@ fn draw_herschel_callout(painter: &egui::Painter, spec: &CalloutSpec) {
         CalloutSide::Right => spec.edge_x - total,
     };
     let shelf_y = spec.text_y + text_h + 1.0;
-    let shelf_len = total.max(34.0);
+    let shelf_len = total.max(40.0);
     let (outer_x, inner_x) = match spec.side {
         CalloutSide::Left => (spec.edge_x, spec.edge_x + shelf_len),
         CalloutSide::Right => (spec.edge_x, spec.edge_x - shelf_len),
@@ -1293,14 +1405,18 @@ fn paint_progress_bar(painter: &egui::Painter, rect: Rect, fraction: f32) {
 fn configure_style(ctx: &egui::Context) {
     ctx.set_theme(egui::ThemePreference::Dark);
     ctx.style_mut_of(egui::Theme::Dark, |style| {
-        style.spacing.item_spacing = vec2(8.0, 4.0);
-        style.spacing.button_padding = vec2(9.0, 4.0);
+        style.spacing.item_spacing = vec2(9.0, 5.0);
+        style.spacing.button_padding = vec2(11.0, 5.0);
+        style.spacing.interact_size = vec2(48.0, 24.0);
+        style.spacing.icon_width = 16.0;
+        style.spacing.icon_width_inner = 9.5;
+        style.spacing.slider_rail_height = 5.0;
         for (text_style, size) in [
-            (egui::TextStyle::Small, 9.5),
-            (egui::TextStyle::Body, 11.0),
-            (egui::TextStyle::Monospace, 10.5),
-            (egui::TextStyle::Button, 11.0),
-            (egui::TextStyle::Heading, 17.0),
+            (egui::TextStyle::Small, 11.0),
+            (egui::TextStyle::Body, 13.0),
+            (egui::TextStyle::Monospace, 12.5),
+            (egui::TextStyle::Button, 13.0),
+            (egui::TextStyle::Heading, 20.0),
         ] {
             style
                 .text_styles
@@ -1346,7 +1462,7 @@ fn card_frame() -> egui::Frame {
         .fill(PANEL)
         .stroke(Stroke::new(1.0, BORDER))
         .corner_radius(CornerRadius::ZERO)
-        .inner_margin(egui::Margin::symmetric(10, 7))
+        .inner_margin(egui::Margin::symmetric(12, 9))
 }
 
 fn tactical_card<R>(
@@ -1355,7 +1471,7 @@ fn tactical_card<R>(
     add_contents: impl FnOnce(&mut egui::Ui) -> R,
 ) -> R {
     let response = card_frame().show(ui, |ui| {
-        ui.spacing_mut().item_spacing.y = 4.0;
+        ui.spacing_mut().item_spacing.y = 5.0;
         add_contents(ui)
     });
     let rect = response.response.rect;
@@ -1373,16 +1489,34 @@ fn tactical_card<R>(
 
 fn section_heading(ui: &mut egui::Ui, title: &str) {
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 5.0;
-        let (mark_rect, _) = ui.allocate_exact_size(vec2(3.0, 11.0), egui::Sense::hover());
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let (mark_rect, _) = ui.allocate_exact_size(vec2(4.0, 13.0), egui::Sense::hover());
         ui.painter()
             .rect_filled(mark_rect, CornerRadius::ZERO, ACCENT);
-        ui.label(mono(title, 9.5, TEXT).strong());
+        ui.label(mono(title, 11.0, TEXT).strong());
     });
 }
 
 fn mono(text: impl Into<String>, size: f32, color: Color32) -> RichText {
     RichText::new(text).monospace().size(size).color(color)
+}
+
+fn header_button(ui: &mut egui::Ui, label: &str, min_width: f32) -> egui::Response {
+    ui.scope(|ui| {
+        let widgets = &mut ui.style_mut().visuals.widgets;
+        widgets.inactive.weak_bg_fill = Color32::from_rgba_unmultiplied(22, 22, 27, 220);
+        widgets.hovered.weak_bg_fill = CARD_ALT;
+        widgets.active.weak_bg_fill = ACCENT_DARK;
+        widgets.inactive.bg_stroke = Stroke::new(1.0, BORDER_SOFT);
+        widgets.hovered.bg_stroke = Stroke::new(1.0, ACCENT);
+        widgets.active.bg_stroke = Stroke::new(1.0, ACCENT_HOVER);
+        ui.add(
+            egui::Button::new(mono(label, 10.0, MUTED))
+                .min_size(vec2(min_width, 26.0))
+                .corner_radius(CornerRadius::ZERO),
+        )
+    })
+    .inner
 }
 
 fn mode_button(
@@ -1395,7 +1529,7 @@ fn mode_button(
 ) -> bool {
     let text = RichText::new(label)
         .monospace()
-        .size(10.5)
+        .size(12.0)
         .strong()
         .color(if selected { Color32::WHITE } else { TEXT });
     ui.scope(|ui| {
@@ -1563,13 +1697,11 @@ fn open_output_folder(output: &Path) {
 impl VviseApp {
     fn draw_two_column_body(&mut self, parent: &mut egui::Ui, body: Rect, ctx: &egui::Context) {
         let gap = COLUMN_GAP;
-        let col_w = ((body.width() - gap) * 0.5).floor().max(0.0);
+        let (col_w, right_w) = column_widths(body.width());
         let left_rect = Rect::from_min_size(body.min, vec2(col_w, body.height()));
         let right_x = left_rect.right() + gap;
-        let right_rect = Rect::from_min_size(
-            pos2(right_x, body.top()),
-            vec2((body.right() - right_x).max(0.0), body.height()),
-        );
+        let right_rect =
+            Rect::from_min_size(pos2(right_x, body.top()), vec2(right_w, body.height()));
         {
             let mut left_ui = parent.new_child(
                 UiBuilder::new()
@@ -1588,21 +1720,34 @@ impl VviseApp {
                     .layout(egui::Layout::top_down(Align::Min)),
             );
             right_ui.spacing_mut().item_spacing.y = 0.0;
-            self.draw_right_column(&mut right_ui, body.height(), ctx);
+            if body.height() < RIGHT_COLUMN_SCROLL_THRESHOLD {
+                egui::ScrollArea::vertical()
+                    .id_salt("vvise_right_scroll")
+                    .auto_shrink([false, false])
+                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
+                    .max_height(body.height())
+                    .show(&mut right_ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        self.draw_right_column(ui, body.height(), ctx);
+                        ui.add_space(10.0);
+                    });
+            } else {
+                self.draw_right_column(&mut right_ui, body.height(), ctx);
+            }
         }
     }
 
     fn draw_left_column(&mut self, ui: &mut egui::Ui, body_height: f32) {
-        let gap = 8.0;
+        let gap = 10.0;
         let has_card = self.has_status_card();
         let reserve = match &self.job {
-            JobState::Working => 76.0,
-            JobState::Done(_) => 90.0,
-            JobState::Failed(_) => 80.0,
+            JobState::Working => 88.0,
+            JobState::Done(_) => 108.0,
+            JobState::Failed(_) => 98.0,
             JobState::Idle => 0.0,
         };
         let drop_height = if has_card {
-            (body_height - gap - reserve).max(180.0)
+            (body_height - gap - reserve).max(200.0)
         } else {
             body_height
         };
@@ -1621,21 +1766,21 @@ impl VviseApp {
     fn draw_right_column(&mut self, ui: &mut egui::Ui, body_height: f32, ctx: &egui::Context) {
         let column_bottom = ui.cursor().top() + body_height;
         self.draw_output(ui);
-        ui.add_space(8.0);
+        ui.add_space(10.0);
         self.draw_settings(ui);
-        ui.add_space(8.0);
+        ui.add_space(10.0);
         self.draw_resolution(ui);
-        let button_height = 50.0;
+        let button_height = 58.0;
         let remaining = column_bottom - ui.cursor().top();
-        let gap = (remaining - button_height).max(8.0);
+        let gap = (remaining - button_height).max(10.0);
         ui.add_space(gap);
         self.draw_compress(ui, ctx, button_height);
     }
 
     fn draw_single_column(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        self.draw_drop_zone(ui, 250.0);
+        self.draw_drop_zone(ui, 292.0);
         if self.has_status_card() {
-            ui.add_space(8.0);
+            ui.add_space(10.0);
             match &self.job {
                 JobState::Working => self.draw_progress(ui),
                 JobState::Done(result) => draw_done(ui, result),
@@ -1643,14 +1788,14 @@ impl VviseApp {
                 JobState::Idle => {}
             }
         }
-        ui.add_space(8.0);
+        ui.add_space(10.0);
         self.draw_output(ui);
-        ui.add_space(8.0);
+        ui.add_space(10.0);
         self.draw_settings(ui);
-        ui.add_space(8.0);
+        ui.add_space(10.0);
         self.draw_resolution(ui);
-        ui.add_space(8.0);
-        self.draw_compress(ui, ctx, 50.0);
+        ui.add_space(10.0);
+        self.draw_compress(ui, ctx, 58.0);
     }
 
     fn draw_status_bar(&self, painter: &egui::Painter, rect: Rect, ctx: &egui::Context) {
@@ -1697,14 +1842,14 @@ impl VviseApp {
         } else {
             ACCENT_DARK
         };
-        let dot = Rect::from_center_size(pos2(rect.left() + 15.0, rect.center().y), vec2(5.0, 5.0));
+        let dot = Rect::from_center_size(pos2(rect.left() + 17.0, rect.center().y), vec2(6.0, 6.0));
         painter.rect_filled(dot, CornerRadius::ZERO, dot_color);
 
-        let font = FontId::monospace(9.5);
+        let font = FontId::monospace(11.0);
         let brand = painter.layout_no_wrap("VVise".to_string(), font.clone(), TEXT);
         let slash = painter.layout_no_wrap(" // ".to_string(), font.clone(), MUTED);
         let status = painter.layout_no_wrap(status_text, font, status_color);
-        let x0 = rect.left() + 25.0;
+        let x0 = rect.left() + 29.0;
         let top = rect.center().y - brand.size().y * 0.5;
         let brand_w = brand.size().x;
         let slash_w = slash.size().x;
@@ -1735,24 +1880,41 @@ impl VviseApp {
         } else {
             format!("{mode_summary} // SCALE {}%", self.resolution_percent)
         };
-        let right_space = rect.width() - 25.0 - left_used - 34.0;
-        let max_chars = ((right_space / (8.5 * 0.61)).max(8.0)) as usize;
+        let right_space = rect.width() - 29.0 - left_used - 40.0;
+        let max_chars = ((right_space / (10.0 * 0.61)).max(8.0)) as usize;
         let right_clipped = elide(&right_text, max_chars);
         painter.text(
-            pos2(rect.right() - 10.0, rect.center().y),
+            pos2(rect.right() - 12.0, rect.center().y),
             Align2::RIGHT_CENTER,
             right_clipped,
-            FontId::monospace(8.5),
+            FontId::monospace(10.0),
             MUTED,
         );
     }
 }
 
-fn paint_background(painter: &egui::Painter, rect: Rect, grain: &egui::TextureHandle) {
+fn paint_background(
+    painter: &egui::Painter,
+    rect: Rect,
+    grain: &egui::TextureHandle,
+    background: Option<&egui::TextureHandle>,
+) {
     painter.rect_filled(rect, CornerRadius::ZERO, BG);
-    let uv = Rect::from_min_size(Pos2::ZERO, rect.size() / GRAIN_TILE);
-    painter.image(grain.id(), rect, uv, Color32::WHITE);
-    let band = 12.0;
+    let grain_uv = Rect::from_min_size(Pos2::ZERO, rect.size() / GRAIN_TILE);
+    if let Some(background) = background {
+        let uv = aspect_fill_uv(background.resolution_vec2(), rect.size());
+        painter.image(background.id(), rect, uv, Color32::WHITE);
+        painter.rect_filled(rect, CornerRadius::ZERO, background_overlay());
+        painter.image(
+            grain.id(),
+            rect,
+            grain_uv,
+            Color32::from_rgba_unmultiplied(255, 255, 255, 30),
+        );
+    } else {
+        painter.image(grain.id(), rect, grain_uv, Color32::WHITE);
+    }
+    let band = 14.0;
     let edge = Color32::from_rgba_unmultiplied(0, 0, 0, 26);
     painter.rect_filled(
         Rect::from_min_size(rect.min, vec2(rect.width(), band)),
@@ -1804,7 +1966,12 @@ impl eframe::App for VviseApp {
             .frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::ZERO))
             .show(ui, |ui| {
                 let full = ui.max_rect();
-                paint_background(ui.painter(), full, &self.grain);
+                paint_background(
+                    ui.painter(),
+                    full,
+                    &self.grain,
+                    self.background_image.as_ref(),
+                );
                 let container = container_rect(full);
                 let status_rect = Rect::from_min_size(
                     pos2(container.left(), container.bottom() - STATUS_BAR_HEIGHT),
@@ -1824,7 +1991,7 @@ impl eframe::App for VviseApp {
                                 .max_rect(main_rect)
                                 .layout(egui::Layout::top_down(Align::Min)),
                         );
-                        self.draw_header(&mut main_ui);
+                        self.draw_header(&mut main_ui, &ctx);
                         let available_height = main_ui.available_height();
                         let body_top = main_ui.cursor().top();
                         let body_rect = Rect::from_min_size(
@@ -1840,7 +2007,7 @@ impl eframe::App for VviseApp {
                                 .max_rect(main_rect)
                                 .layout(egui::Layout::top_down(Align::Min)),
                         );
-                        self.draw_header(&mut main_ui);
+                        self.draw_header(&mut main_ui, &ctx);
                         let scroll_height = main_ui.available_height();
                         egui::ScrollArea::vertical()
                             .id_salt("vvise_single_scroll")
@@ -1849,7 +2016,7 @@ impl eframe::App for VviseApp {
                             .show(&mut main_ui, |ui| {
                                 ui.spacing_mut().item_spacing.y = 0.0;
                                 self.draw_single_column(ui, &ctx);
-                                ui.add_space(8.0);
+                                ui.add_space(10.0);
                             });
                     }
                 }
@@ -2006,8 +2173,8 @@ mod tests {
     fn container_is_centered_and_capped() {
         let fullscreen = Rect::from_min_size(pos2(0.0, 0.0), vec2(1920.0, 1080.0));
         let container = container_rect(fullscreen);
-        assert_eq!(container.width(), MAX_CONTAINER_WIDTH);
-        assert_eq!(container.height(), MAX_CONTAINER_HEIGHT);
+        assert_eq!(container.width(), 1080.0);
+        assert_eq!(container.height(), 660.0);
         assert!((container.center().x - fullscreen.center().x).abs() < 0.01);
         assert!((container.center().y - fullscreen.center().y).abs() < 0.01);
 
@@ -2017,6 +2184,52 @@ mod tests {
         assert_eq!(container.height(), 560.0);
         assert!((container.center().x - default_window.center().x).abs() < 0.01);
         assert!((container.center().y - default_window.center().y).abs() < 0.01);
+    }
+
+    #[test]
+    fn columns_favor_the_left_input_at_54_percent() {
+        let (left, right) = column_widths(1000.0);
+        assert_eq!(left, 532.0);
+        assert_eq!(right, 454.0);
+        assert!((left / (left + right) - LEFT_COLUMN_FRACTION).abs() < 0.002);
+        assert_eq!(column_widths(0.0), (0.0, 0.0));
+    }
+
+    #[test]
+    fn background_aspect_fill_crops_without_stretching() {
+        let exact = aspect_fill_uv(vec2(200.0, 100.0), vec2(400.0, 200.0));
+        assert!(exact.min.x.abs() < 1e-6 && exact.min.y.abs() < 1e-6);
+        assert!((exact.max.x - 1.0).abs() < 1e-6 && (exact.max.y - 1.0).abs() < 1e-6);
+
+        let wide = aspect_fill_uv(vec2(200.0, 100.0), vec2(100.0, 100.0));
+        assert!((wide.min.x - 0.25).abs() < 1e-6 && (wide.max.x - 0.75).abs() < 1e-6);
+        assert!(wide.min.y.abs() < 1e-6 && (wide.max.y - 1.0).abs() < 1e-6);
+
+        let tall = aspect_fill_uv(vec2(100.0, 200.0), vec2(100.0, 100.0));
+        assert!(tall.min.x.abs() < 1e-6 && (tall.max.x - 1.0).abs() < 1e-6);
+        assert!((tall.min.y - 0.25).abs() < 1e-6 && (tall.max.y - 0.75).abs() < 1e-6);
+    }
+
+    #[test]
+    fn decodes_background_images_and_caps_dimensions() {
+        let pixels = image::RgbaImage::from_pixel(4, 2, image::Rgba([12, 34, 56, 255]));
+        let mut bytes = Vec::new();
+        image::DynamicImage::ImageRgba8(pixels)
+            .write_to(
+                &mut std::io::Cursor::new(&mut bytes),
+                image::ImageFormat::Png,
+            )
+            .unwrap();
+
+        let decoded = decode_background_image(&bytes, 64).unwrap();
+        assert_eq!(decoded.resolution(), [4, 2]);
+        assert_eq!(
+            decoded.pixels()[0],
+            Color32::from_rgba_unmultiplied(12, 34, 56, 255)
+        );
+
+        let capped = decode_background_image(&bytes, 2).unwrap();
+        assert!(capped.resolution()[0] <= 2 && capped.resolution()[1] <= 2);
     }
 
     #[test]
