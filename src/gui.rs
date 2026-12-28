@@ -28,6 +28,13 @@ const MAX_CONTAINER_WIDTH: f32 = 1080.0;
 const MAX_CONTAINER_HEIGHT: f32 = 660.0;
 
 const DEFAULT_BACKGROUND_OPACITY: u8 = 30;
+const HEADER_SINGLE_ROW_MIN_WIDTH: f32 = 680.0;
+const HEADER_VERSION_MIN_WIDTH: f32 = 760.0;
+const HEADER_SUBTITLE_MIN_WIDTH: f32 = 900.0;
+const LIGHT_CANVAS: Color32 = Color32::from_rgb(0xF4, 0xF4, 0xF6); // #F4F4F6
+const ACCENT_CRIMSON: Color32 = Color32::from_rgb(0xE1, 0x1D, 0x48); // #E11D48
+const ACCENT_CRIMSON_HOVER: Color32 = Color32::from_rgb(0xF4, 0x3F, 0x5E); // #F43F5E
+const ACCENT_CRIMSON_DARK: Color32 = Color32::from_rgb(0x88, 0x13, 0x37); // #881337
 
 fn background_alpha(opacity_percent: u8) -> u8 {
     ((u16::from(opacity_percent.min(100)) * 255 + 50) / 100) as u8
@@ -37,32 +44,242 @@ fn background_image_tint(opacity_percent: u8) -> Color32 {
     Color32::from_rgba_unmultiplied(255, 255, 255, background_alpha(opacity_percent))
 }
 
-fn grain_over_background_tint() -> Color32 {
-    Color32::from_rgba_unmultiplied(255, 255, 255, 160)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ThemeMode {
+    Dark,
+    Light,
 }
 
-// VVise industrial palette: weathered dirty gray, recessed charcoal panels,
-// sharp gunmetal borders, and blood-crimson accents.
-const BG: Color32 = Color32::from_rgb(0x20, 0x20, 0x24); // #202024
-const PANEL: Color32 = Color32::from_rgb(0x16, 0x16, 0x19); // #161619
-const PANEL_SHADOW: Color32 = Color32::from_rgb(0x0C, 0x0C, 0x0F);
-const FIELD_BG: Color32 = Color32::from_rgb(0x10, 0x10, 0x13);
-const CARD_ALT: Color32 = Color32::from_rgb(0x1C, 0x1C, 0x21);
-const BORDER: Color32 = Color32::from_rgb(0x38, 0x38, 0x40); // #383840
-const BORDER_SOFT: Color32 = Color32::from_rgb(0x2A, 0x2A, 0x31);
-const TRACK: Color32 = Color32::from_rgb(0x1A, 0x1A, 0x1F);
-const ACCENT: Color32 = Color32::from_rgb(0xDC, 0x26, 0x26); // #DC2626
-const ACCENT_DARK: Color32 = Color32::from_rgb(0x99, 0x1B, 0x1B); // #991B1B
-const ACCENT_HOVER: Color32 = Color32::from_rgb(0xEF, 0x44, 0x44);
-const ACCENT_HOT: Color32 = Color32::from_rgb(0xF8, 0x71, 0x71);
-const TEXT: Color32 = Color32::from_rgb(0xED, 0xEA, 0xE6);
-const MUTED: Color32 = Color32::from_rgb(0x8E, 0x8B, 0x90);
-const FAINT: Color32 = Color32::from_rgb(0x5E, 0x5B, 0x62);
-const ERROR: Color32 = Color32::from_rgb(0xF8, 0x71, 0x71);
-const ERROR_BORDER: Color32 = Color32::from_rgb(0x7F, 0x1D, 0x24);
-const ERROR_FILL: Color32 = Color32::from_rgb(0x24, 0x13, 0x17);
-const ACTIVE_FILL: Color32 = Color32::from_rgb(0x2A, 0x15, 0x19);
-const LOADED_FILL: Color32 = Color32::from_rgb(0x19, 0x14, 0x17);
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ThemeIcon {
+    Sun,
+    Moon,
+}
+
+impl ThemeMode {
+    fn toggled(self) -> Self {
+        match self {
+            Self::Dark => Self::Light,
+            Self::Light => Self::Dark,
+        }
+    }
+
+    fn toggle_icon(self) -> ThemeIcon {
+        match self {
+            Self::Dark => ThemeIcon::Sun,
+            Self::Light => ThemeIcon::Moon,
+        }
+    }
+
+    fn toggle_tooltip(self) -> &'static str {
+        match self {
+            Self::Dark => "Switch to light theme",
+            Self::Light => "Switch to dark theme",
+        }
+    }
+
+    fn default_background(self) -> BackgroundStyle {
+        match self {
+            Self::Dark => BackgroundStyle::DirtyGray,
+            Self::Light => BackgroundStyle::DirtySnow,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BackgroundStyle {
+    DirtyGray,
+    VoidDust,
+    DirtySnow,
+    MicroGrid,
+}
+
+impl BackgroundStyle {
+    const ALL: [Self; 4] = [
+        Self::DirtyGray,
+        Self::VoidDust,
+        Self::DirtySnow,
+        Self::MicroGrid,
+    ];
+    const COUNT: usize = 4;
+
+    fn index(self) -> usize {
+        match self {
+            Self::DirtyGray => 0,
+            Self::VoidDust => 1,
+            Self::DirtySnow => 2,
+            Self::MicroGrid => 3,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::DirtyGray => "Dirty Gray",
+            Self::VoidDust => "Void Dust",
+            Self::DirtySnow => "Dirty Snow",
+            Self::MicroGrid => "Micro Grid",
+        }
+    }
+
+    fn texture_name(self) -> &'static str {
+        match self {
+            Self::DirtyGray => "vvise_bg_dirty_gray",
+            Self::VoidDust => "vvise_bg_void_dust",
+            Self::DirtySnow => "vvise_bg_dirty_snow",
+            Self::MicroGrid => "vvise_bg_micro_grid",
+        }
+    }
+
+    fn base_color(self) -> Color32 {
+        match self {
+            Self::DirtyGray => Color32::from_rgb(0x20, 0x20, 0x24), // #202024
+            Self::VoidDust => Color32::from_rgb(0x0B, 0x0B, 0x0D),  // #0B0B0D
+            Self::DirtySnow => Color32::from_rgb(0xE4, 0xE4, 0xE7), // #E4E4E7
+            Self::MicroGrid => Color32::from_rgb(0x1A, 0x1A, 0x1E), // #1A1A1E
+        }
+    }
+
+    fn base_color_for(self, theme: ThemeMode) -> Color32 {
+        match (self, theme) {
+            (Self::DirtySnow, ThemeMode::Light) => LIGHT_CANVAS,
+            _ => self.base_color(),
+        }
+    }
+
+    fn overlay_alpha(self) -> u8 {
+        match self {
+            Self::DirtyGray => 160,
+            Self::VoidDust => 140,
+            Self::DirtySnow => 70,
+            Self::MicroGrid => 120,
+        }
+    }
+
+    fn overlay_tint(self) -> Color32 {
+        Color32::from_rgba_unmultiplied(255, 255, 255, self.overlay_alpha())
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Palette {
+    theme: ThemeMode,
+    bg: Color32,
+    panel: Color32,
+    panel_shadow: Color32,
+    field_bg: Color32,
+    card_alt: Color32,
+    border: Color32,
+    border_soft: Color32,
+    track: Color32,
+    accent: Color32,
+    accent_dark: Color32,
+    accent_hover: Color32,
+    accent_hot: Color32,
+    text: Color32,
+    muted: Color32,
+    faint: Color32,
+    error: Color32,
+    error_border: Color32,
+    error_fill: Color32,
+    active_fill: Color32,
+    loaded_fill: Color32,
+    card_bracket: Color32,
+    hover_fill: Color32,
+    header_button_fill: Color32,
+    header_button_solid: Color32,
+    header_button_hover: Color32,
+    header_button_active: Color32,
+    accent_disabled_fill: Color32,
+    accent_disabled_text: Color32,
+    accent_disabled_border: Color32,
+    progress_grid: Color32,
+    progress_highlight: Color32,
+    faint_bg: Color32,
+    text_on_accent: Color32,
+}
+
+impl Palette {
+    fn for_theme(theme: ThemeMode) -> Self {
+        match theme {
+            ThemeMode::Dark => Self {
+                theme,
+                bg: Color32::from_rgb(0x20, 0x20, 0x24), // #202024
+                panel: Color32::from_rgb(0x14, 0x14, 0x17), // #141417
+                panel_shadow: Color32::from_rgb(0x0A, 0x0A, 0x0C),
+                field_bg: Color32::from_rgb(0x0F, 0x0F, 0x12),
+                card_alt: Color32::from_rgb(0x1B, 0x1B, 0x20),
+                border: Color32::from_rgb(0x38, 0x38, 0x40), // #383840
+                border_soft: Color32::from_rgb(0x28, 0x28, 0x2F),
+                track: Color32::from_rgb(0x19, 0x19, 0x1D),
+                accent: ACCENT_CRIMSON,
+                accent_dark: ACCENT_CRIMSON_DARK,
+                accent_hover: ACCENT_CRIMSON_HOVER,
+                accent_hot: Color32::from_rgb(0xFB, 0x71, 0x85),
+                text: Color32::from_rgb(0xF4, 0xF4, 0xF5), // #F4F4F5
+                muted: Color32::from_rgb(0x93, 0x92, 0x9A),
+                faint: Color32::from_rgb(0x5F, 0x5E, 0x68),
+                error: Color32::from_rgb(0xFB, 0x71, 0x85),
+                error_border: Color32::from_rgb(0x9F, 0x12, 0x39),
+                error_fill: Color32::from_rgb(0x24, 0x10, 0x16),
+                active_fill: Color32::from_rgb(0x2A, 0x15, 0x1C),
+                loaded_fill: Color32::from_rgb(0x19, 0x14, 0x18),
+                card_bracket: ACCENT_CRIMSON_DARK,
+                hover_fill: Color32::from_rgb(0x24, 0x1A, 0x1F),
+                header_button_fill: Color32::from_rgba_unmultiplied(22, 22, 27, 220),
+                header_button_solid: Color32::from_rgb(0x16, 0x16, 0x1B),
+                header_button_hover: Color32::from_rgb(0x1B, 0x1B, 0x20),
+                header_button_active: ACCENT_CRIMSON_DARK,
+                accent_disabled_fill: Color32::from_rgb(0x39, 0x16, 0x20),
+                accent_disabled_text: Color32::from_rgb(0x91, 0x66, 0x72),
+                accent_disabled_border: Color32::from_rgb(0x5A, 0x1C, 0x2E),
+                progress_grid: Color32::from_rgb(0x0A, 0x0A, 0x0C),
+                progress_highlight: Color32::from_rgba_unmultiplied(255, 190, 204, 80),
+                faint_bg: Color32::from_rgb(0x17, 0x17, 0x1B),
+                text_on_accent: Color32::WHITE,
+            },
+            ThemeMode::Light => Self {
+                theme,
+                bg: LIGHT_CANVAS,
+                panel: Color32::from_rgb(0xFF, 0xFF, 0xFF), // #FFFFFF
+                panel_shadow: Color32::from_rgb(0xE2, 0xE8, 0xF0),
+                field_bg: Color32::from_rgb(0xF8, 0xFA, 0xFC),
+                card_alt: Color32::from_rgb(0xF1, 0xF5, 0xF9),
+                border: Color32::from_rgb(0xCB, 0xD5, 0xE1), // #CBD5E1
+                border_soft: Color32::from_rgb(0xE2, 0xE8, 0xF0),
+                track: Color32::from_rgb(0xE2, 0xE8, 0xF0),
+                accent: ACCENT_CRIMSON,
+                accent_dark: ACCENT_CRIMSON_DARK,
+                accent_hover: ACCENT_CRIMSON_HOVER,
+                accent_hot: Color32::from_rgb(0xBE, 0x12, 0x3C),
+                text: Color32::from_rgb(0x09, 0x09, 0x0B), // #09090B
+                muted: Color32::from_rgb(0x64, 0x74, 0x8B),
+                faint: Color32::from_rgb(0x94, 0xA3, 0xB8),
+                error: Color32::from_rgb(0xBE, 0x12, 0x3C),
+                error_border: ACCENT_CRIMSON,
+                error_fill: Color32::from_rgb(0xFF, 0xF1, 0xF2),
+                active_fill: Color32::from_rgb(0xFF, 0xE4, 0xE6),
+                loaded_fill: Color32::from_rgb(0xFF, 0xF1, 0xF2),
+                card_bracket: ACCENT_CRIMSON,
+                hover_fill: Color32::from_rgb(0xFF, 0xF1, 0xF2),
+                header_button_fill: Color32::from_rgba_unmultiplied(255, 255, 255, 235),
+                header_button_solid: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+                header_button_hover: Color32::from_rgb(0xFF, 0xF1, 0xF2),
+                header_button_active: ACCENT_CRIMSON_DARK,
+                accent_disabled_fill: Color32::from_rgb(0xF3, 0xD9, 0xDF),
+                accent_disabled_text: Color32::from_rgb(0xB9, 0x8A, 0x96),
+                accent_disabled_border: Color32::from_rgb(0xDB, 0xA9, 0xB6),
+                progress_grid: Color32::from_rgb(0xE2, 0xE8, 0xF0),
+                progress_highlight: Color32::from_rgba_unmultiplied(255, 235, 240, 90),
+                faint_bg: Color32::from_rgb(0xEC, 0xEE, 0xF2),
+                text_on_accent: Color32::WHITE,
+            },
+        }
+    }
+}
+
+fn header_single_row(available_width: f32) -> bool {
+    available_width >= HEADER_SINGLE_ROW_MIN_WIDTH
+}
 
 #[derive(Debug, Clone)]
 struct SourceMedia {
@@ -215,7 +432,13 @@ enum WorkerMessage {
 }
 
 struct VviseApp {
-    grain: egui::TextureHandle,
+    background_textures: [egui::TextureHandle; BackgroundStyle::COUNT],
+    background_lumas: [f32; BackgroundStyle::COUNT],
+    light_snow_texture: egui::TextureHandle,
+    light_snow_luma: f32,
+    bg_style_dark: BackgroundStyle,
+    bg_style_light: BackgroundStyle,
+    theme: ThemeMode,
     background_image: Option<egui::TextureHandle>,
     background_opacity: u8,
     input_path: Option<PathBuf>,
@@ -236,21 +459,57 @@ struct VviseApp {
     status_label: String,
 }
 
-/// Deterministic 256x256 tileable dirty industrial grain: heavy per-pixel
-/// noise over #202024, coarse grime mottling, horizontal scanlines, scratches
-/// and scattered dust/rust specks. Generated once on startup.
-fn generate_film_grain() -> egui::ColorImage {
-    let mut state: u32 = 0x5EED_1A7E;
-    let mut next = || {
-        state ^= state << 13;
-        state ^= state >> 17;
-        state ^= state << 5;
-        state
-    };
+struct XorShift(u32);
 
+impl XorShift {
+    fn new(seed: u32) -> Self {
+        Self(seed)
+    }
+
+    fn next(&mut self) -> u32 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 17;
+        self.0 ^= self.0 << 5;
+        self.0
+    }
+}
+
+fn color_image_luma(image: &egui::ColorImage) -> f32 {
+    let total: f64 = image
+        .pixels()
+        .iter()
+        .map(|pixel| {
+            0.2126 * f64::from(pixel.r())
+                + 0.7152 * f64::from(pixel.g())
+                + 0.0722 * f64::from(pixel.b())
+        })
+        .sum();
+    (total / image.pixels().len().max(1) as f64 / 255.0) as f32
+}
+
+fn generate_background_texture(style: BackgroundStyle) -> egui::ColorImage {
+    match style {
+        BackgroundStyle::DirtyGray => generate_dirty_gray(),
+        BackgroundStyle::VoidDust => generate_void_dust(),
+        BackgroundStyle::DirtySnow => {
+            generate_snow_grit(BackgroundStyle::DirtySnow.base_color(), 0x05A0_F1CE)
+        }
+        BackgroundStyle::MicroGrid => generate_micro_grid(),
+    }
+}
+
+fn generate_light_snow_texture() -> egui::ColorImage {
+    generate_snow_grit(LIGHT_CANVAS, 0x05A0_F2CE)
+}
+
+/// Deterministic 256x256 tileable dirty gray: heavy per-pixel noise over
+/// #202024, coarse grime mottling, horizontal scanlines, faint scratches,
+/// and subtle white dust specks.
+fn generate_dirty_gray() -> egui::ColorImage {
+    let mut rng = XorShift::new(0x5EED_1A7E);
     let mut coarse = [0i16; 16 * 16];
     for cell in &mut coarse {
-        *cell = (next() % 11) as i16 - 5;
+        *cell = (rng.next() % 11) as i16 - 5;
     }
 
     let total = GRAIN_SIZE * GRAIN_SIZE;
@@ -262,7 +521,7 @@ fn generate_film_grain() -> egui::ColorImage {
             _ => 0,
         };
         for x in 0..GRAIN_SIZE {
-            let sample = next();
+            let sample = rng.next();
             let fine = ((sample & 0xFF) as i16 - 128) * 14 / 128;
             let tint = ((sample >> 8) & 0x07) as i16 - 3;
             let grime = coarse[(y / 16) * 16 + (x / 16)];
@@ -279,10 +538,10 @@ fn generate_film_grain() -> egui::ColorImage {
 
     // Faint vertical grime streaks and scratches.
     for _ in 0..22 {
-        let x = (next() as usize) % GRAIN_SIZE;
-        let y0 = (next() as usize) % GRAIN_SIZE;
-        let len = 6 + (next() as usize) % 42;
-        let bright = (next() & 1) == 0;
+        let x = (rng.next() as usize) % GRAIN_SIZE;
+        let y0 = (rng.next() as usize) % GRAIN_SIZE;
+        let len = 6 + (rng.next() as usize) % 42;
+        let bright = (rng.next() & 1) == 0;
         let shade = if bright { 16 } else { -12 };
         for step in 0..len {
             let y = (y0 + step) % GRAIN_SIZE;
@@ -296,19 +555,158 @@ fn generate_film_grain() -> egui::ColorImage {
         }
     }
 
-    // Dust, metal flecks, and dirty rust specks.
-    for _ in 0..220 {
-        let index = (next() as usize) % total;
-        let kind = next() % 5;
-        pixels[index] = match kind {
-            0 => Color32::from_rgb(118, 112, 104),
-            1 => Color32::from_rgb(74, 46, 36),
-            2 => Color32::from_rgb(10, 10, 12),
-            3 => Color32::from_rgb(94, 34, 32),
-            _ => Color32::from_rgb(52, 52, 58),
+    // Subtle white dust specks and dark grit.
+    for _ in 0..200 {
+        let index = (rng.next() as usize) % total;
+        let color = match rng.next() % 20 {
+            0..=7 => Color32::from_rgb(212, 212, 220),
+            8..=12 => Color32::from_rgb(158, 158, 170),
+            13..=16 => Color32::from_rgb(104, 104, 114),
+            _ => Color32::from_rgb(8, 8, 10),
+        };
+        pixels[index] = color;
+    }
+
+    egui::ColorImage::new([GRAIN_SIZE, GRAIN_SIZE], pixels)
+}
+
+/// Deterministic 256x256 matte black void (#0B0B0D) with sparse fine white
+/// dust specks.
+fn generate_void_dust() -> egui::ColorImage {
+    let mut rng = XorShift::new(0x0D_D057);
+    let total = GRAIN_SIZE * GRAIN_SIZE;
+    let mut pixels = Vec::with_capacity(total);
+    for _ in 0..total {
+        let sample = rng.next();
+        let noise = (((sample & 0x0F) as i16) - 7) / 3;
+        let tint = ((sample >> 8) & 0x03) as i16 - 1;
+        let value = |base: i16, delta: i16| -> u8 { (base + noise + delta).clamp(0, 255) as u8 };
+        pixels.push(Color32::from_rgb(
+            value(11, 0),
+            value(11, 0),
+            value(13, tint),
+        ));
+    }
+
+    for _ in 0..110 {
+        let index = (rng.next() as usize) % total;
+        pixels[index] = match rng.next() % 4 {
+            0 => Color32::from_rgb(238, 238, 244),
+            1 => Color32::from_rgb(204, 206, 216),
+            2 => Color32::from_rgb(150, 152, 164),
+            _ => Color32::from_rgb(242, 242, 248),
         };
     }
 
+    egui::ColorImage::new([GRAIN_SIZE, GRAIN_SIZE], pixels)
+}
+
+/// Deterministic 256x256 snow grit tile over the given off-white base with
+/// fine per-pixel noise, soft mottling, and sparse subtle dark grit.
+fn generate_snow_grit(base: Color32, seed: u32) -> egui::ColorImage {
+    let mut rng = XorShift::new(seed);
+    let mut coarse = [0i16; 16 * 16];
+    for cell in &mut coarse {
+        *cell = (rng.next() % 9) as i16 - 4;
+    }
+
+    let total = GRAIN_SIZE * GRAIN_SIZE;
+    let mut pixels = Vec::with_capacity(total);
+    for y in 0..GRAIN_SIZE {
+        let scanline = match y % 4 {
+            0 => -3,
+            2 => 1,
+            _ => 0,
+        };
+        for x in 0..GRAIN_SIZE {
+            let sample = rng.next();
+            let fine = ((sample & 0xFF) as i16 - 128) * 8 / 128;
+            let tint = ((sample >> 8) & 0x03) as i16 - 1;
+            let grime = coarse[(y / 16) * 16 + (x / 16)];
+            let value = |channel: u8, delta: i16| -> u8 {
+                (i16::from(channel) + fine + grime + scanline + delta).clamp(0, 255) as u8
+            };
+            pixels.push(Color32::from_rgb(
+                value(base.r(), 0),
+                value(base.g(), 0),
+                value(base.b(), tint),
+            ));
+        }
+    }
+
+    // Faint vertical streaks in the paper/grit grain.
+    for _ in 0..14 {
+        let x = (rng.next() as usize) % GRAIN_SIZE;
+        let y0 = (rng.next() as usize) % GRAIN_SIZE;
+        let len = 8 + (rng.next() as usize) % 36;
+        let shade = if (rng.next() & 1) == 0 { 5 } else { -4 };
+        for step in 0..len {
+            let y = (y0 + step) % GRAIN_SIZE;
+            let index = y * GRAIN_SIZE + x;
+            let pixel = pixels[index];
+            pixels[index] = Color32::from_rgb(
+                (i16::from(pixel.r()) + shade).clamp(0, 255) as u8,
+                (i16::from(pixel.g()) + shade).clamp(0, 255) as u8,
+                (i16::from(pixel.b()) + shade).clamp(0, 255) as u8,
+            );
+        }
+    }
+
+    // Subtle dark grit.
+    for _ in 0..220 {
+        let index = (rng.next() as usize) % total;
+        pixels[index] = match rng.next() % 10 {
+            0..=3 => Color32::from_rgb(124, 126, 136),
+            4..=6 => Color32::from_rgb(162, 164, 174),
+            7..=8 => Color32::from_rgb(196, 198, 206),
+            _ => Color32::from_rgb(78, 80, 90),
+        };
+    }
+
+    egui::ColorImage::new([GRAIN_SIZE, GRAIN_SIZE], pixels)
+}
+
+/// Deterministic 256x256 micro grid tile over #1A1A1E with faint 32px grid
+/// lines and a subtle dot-matrix pattern every 16px.
+fn generate_micro_grid() -> egui::ColorImage {
+    let mut rng = XorShift::new(0x6D_1C20);
+    let total = GRAIN_SIZE * GRAIN_SIZE;
+    let mut pixels = Vec::with_capacity(total);
+    for y in 0..GRAIN_SIZE {
+        for x in 0..GRAIN_SIZE {
+            let sample = rng.next();
+            let noise = ((sample & 0x07) as i16) - 3;
+            let mut r = 26i16 + noise;
+            let mut g = 26i16 + noise;
+            let mut b = 30i16 + noise;
+            if x % 32 == 0 || y % 32 == 0 {
+                r += 3;
+                g += 3;
+                b += 5;
+            }
+            let dx = (x % 16) as i16 - 8;
+            let dy = (y % 16) as i16 - 8;
+            let dist2 = dx * dx + dy * dy;
+            if dist2 == 0 {
+                r += 34;
+                g += 34;
+                b += 44;
+            } else if dist2 == 1 {
+                r += 14;
+                g += 14;
+                b += 18;
+            } else if dist2 == 2 {
+                r += 6;
+                g += 6;
+                b += 8;
+            }
+            pixels.push(Color32::from_rgb(
+                r.clamp(0, 255) as u8,
+                g.clamp(0, 255) as u8,
+                b.clamp(0, 255) as u8,
+            ));
+        }
+    }
     egui::ColorImage::new([GRAIN_SIZE, GRAIN_SIZE], pixels)
 }
 
@@ -341,14 +739,38 @@ pub fn run() -> ExitCode {
 
 impl VviseApp {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        configure_style(&cc.egui_ctx);
-        let grain = cc.egui_ctx.load_texture(
-            "vvise_film_grain",
-            generate_film_grain(),
+        let theme = ThemeMode::Dark;
+        apply_theme(&cc.egui_ctx, theme);
+        let mut background_lumas = [0.0_f32; BackgroundStyle::COUNT];
+        let mut handles = Vec::with_capacity(BackgroundStyle::COUNT);
+        for (index, style) in BackgroundStyle::ALL.into_iter().enumerate() {
+            let image = generate_background_texture(style);
+            background_lumas[index] = color_image_luma(&image);
+            handles.push(cc.egui_ctx.load_texture(
+                style.texture_name(),
+                image,
+                egui::TextureOptions::NEAREST_REPEAT,
+            ));
+        }
+        let background_textures: [egui::TextureHandle; BackgroundStyle::COUNT] = handles
+            .try_into()
+            .ok()
+            .expect("background texture count matches style count");
+        let light_snow_image = generate_light_snow_texture();
+        let light_snow_luma = color_image_luma(&light_snow_image);
+        let light_snow_texture = cc.egui_ctx.load_texture(
+            "vvise_bg_light_snow",
+            light_snow_image,
             egui::TextureOptions::NEAREST_REPEAT,
         );
         Self {
-            grain,
+            background_textures,
+            background_lumas,
+            light_snow_texture,
+            light_snow_luma,
+            bg_style_dark: ThemeMode::Dark.default_background(),
+            bg_style_light: ThemeMode::Light.default_background(),
+            theme,
             background_image: None,
             background_opacity: DEFAULT_BACKGROUND_OPACITY,
             input_path: None,
@@ -367,6 +789,58 @@ impl VviseApp {
             displayed_progress: 0.0,
             target_progress: 0.0,
             status_label: String::new(),
+        }
+    }
+
+    fn palette(&self) -> Palette {
+        Palette::for_theme(self.theme)
+    }
+
+    fn active_background_style(&self) -> BackgroundStyle {
+        match self.theme {
+            ThemeMode::Dark => self.bg_style_dark,
+            ThemeMode::Light => self.bg_style_light,
+        }
+    }
+
+    fn background_texture(&self) -> &egui::TextureHandle {
+        let style = self.active_background_style();
+        if self.theme == ThemeMode::Light && style == BackgroundStyle::DirtySnow {
+            &self.light_snow_texture
+        } else {
+            &self.background_textures[style.index()]
+        }
+    }
+
+    fn background_texture_luma(&self) -> f32 {
+        let style = self.active_background_style();
+        if self.theme == ThemeMode::Light && style == BackgroundStyle::DirtySnow {
+            self.light_snow_luma
+        } else {
+            self.background_lumas[style.index()]
+        }
+    }
+
+    /// Header text sits directly on the canvas, so pick colors that stay legible
+    /// over any background preset. A custom image gets a translucent header scrim
+    /// instead, which keeps the normal theme text colors readable.
+    fn header_text_colors(&self, p: &Palette) -> (Color32, Color32) {
+        if self.background_image.is_some() {
+            return (p.text, p.muted);
+        }
+        let on_light = self.background_texture_luma() > 0.5;
+        if on_light == (self.theme == ThemeMode::Light) {
+            (p.text, p.muted)
+        } else if on_light {
+            (
+                Color32::from_rgb(0x09, 0x09, 0x0B),
+                Color32::from_rgb(0x47, 0x55, 0x69),
+            )
+        } else {
+            (
+                Color32::from_rgb(0xF4, 0xF4, 0xF5),
+                Color32::from_rgb(0xA1, 0xA1, 0xAA),
+            )
         }
     }
 
@@ -573,13 +1047,26 @@ impl VviseApp {
 impl VviseApp {
     fn draw_header(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui.spacing_mut().item_spacing.y = 0.0;
+        let p = self.palette();
         let mut pick_background = false;
         let mut reset_background = false;
+        let mut toggle_theme = false;
         let has_background = self.background_image.is_some();
         let mut opacity = self.background_opacity;
+        let mut style = self.active_background_style();
+        let (header_text, header_muted) = self.header_text_colors(&p);
+        let header_top = ui.cursor().top();
+        let header_left = ui.max_rect().left();
+        let header_right = ui.max_rect().right();
+        let scrim_index = has_background.then(|| ui.painter().add(egui::Shape::Noop));
         let available_width = ui.available_width();
-        let wide = available_width >= 800.0;
-        let show_version = available_width >= 640.0;
+        let single_row = header_single_row(available_width);
+        let show_subtitle = available_width >= HEADER_SUBTITLE_MIN_WIDTH;
+        let show_version = if single_row {
+            available_width >= HEADER_VERSION_MIN_WIDTH
+        } else {
+            true
+        };
         let opacity_slider_width = if available_width >= 900.0 {
             120.0
         } else if available_width >= 720.0 {
@@ -589,52 +1076,94 @@ impl VviseApp {
         } else {
             46.0
         };
+
         ui.horizontal(|ui| {
-            let (mark_rect, _) = ui.allocate_exact_size(vec2(6.0, 36.0), egui::Sense::hover());
-            let painter = ui.painter();
-            painter.rect_filled(mark_rect, CornerRadius::ZERO, ACCENT);
-            painter.rect_filled(
-                Rect::from_min_max(
-                    pos2(mark_rect.left(), mark_rect.bottom() - 11.0),
-                    mark_rect.max,
-                ),
-                CornerRadius::ZERO,
-                ACCENT_DARK,
+            draw_header_brand(
+                ui,
+                &p,
+                single_row && show_subtitle,
+                header_text,
+                header_muted,
             );
-            ui.add_space(5.0);
-            ui.label(mono("VVise", 26.0, TEXT).strong());
-            if wide {
-                ui.add_space(3.0);
-                ui.label(mono("H.264 Video Compression", 11.0, MUTED));
-            }
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
+                if theme_toggle_button(ui, &p, self.theme) {
+                    toggle_theme = true;
+                }
                 if show_version {
-                    ui.label(mono(format!("v{}", env!("CARGO_PKG_VERSION")), 10.0, MUTED));
+                    ui.label(mono(
+                        format!("v{}", env!("CARGO_PKG_VERSION")),
+                        10.0,
+                        header_muted,
+                    ));
                 }
-                if has_background && header_button(ui, "Reset", 56.0).clicked() {
-                    reset_background = true;
-                }
-                if header_button(ui, "Background Image...", 140.0).clicked() {
-                    pick_background = true;
-                }
-                if has_background {
-                    compact_opacity_slider(ui, &mut opacity, opacity_slider_width);
+                if single_row {
+                    if has_background {
+                        compact_opacity_slider(
+                            ui,
+                            header_muted,
+                            &mut opacity,
+                            opacity_slider_width,
+                            true,
+                        );
+                    }
+                    if has_background && header_button(ui, &p, "Reset", 56.0).clicked() {
+                        reset_background = true;
+                    }
+                    if header_button(ui, &p, "Background Image...", 140.0).clicked() {
+                        pick_background = true;
+                    }
+                    bg_style_selector(ui, &p, header_muted, &mut style, 86.0);
                 }
             });
         });
+
+        if !single_row {
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+                bg_style_selector(ui, &p, header_muted, &mut style, 82.0);
+                if header_button(ui, &p, "Background Image...", 136.0).clicked() {
+                    pick_background = true;
+                }
+                if has_background && header_button(ui, &p, "Reset", 52.0).clicked() {
+                    reset_background = true;
+                }
+                if has_background {
+                    compact_opacity_slider(ui, header_muted, &mut opacity, 46.0, false);
+                }
+            });
+        }
+
         ui.add_space(6.0);
         let (rule_rect, _) =
             ui.allocate_exact_size(vec2(ui.available_width(), 1.0), egui::Sense::hover());
         let painter = ui.painter();
-        painter.rect_filled(rule_rect, CornerRadius::ZERO, BORDER);
+        painter.rect_filled(rule_rect, CornerRadius::ZERO, p.border);
         painter.rect_filled(
             Rect::from_min_size(rule_rect.min, vec2(84.0, 1.0)),
             CornerRadius::ZERO,
-            ACCENT,
+            p.accent,
         );
+        if let Some(index) = scrim_index {
+            let scrim_rect = Rect::from_min_max(
+                pos2(header_left, header_top),
+                pos2(header_right, rule_rect.bottom() + 3.0),
+            );
+            let scrim = Color32::from_rgba_unmultiplied(p.panel.r(), p.panel.g(), p.panel.b(), 230);
+            ui.painter().set(
+                index,
+                egui::Shape::rect_filled(scrim_rect, CornerRadius::ZERO, scrim),
+            );
+        }
         ui.add_space(10.0);
 
+        if style != self.active_background_style() {
+            match self.theme {
+                ThemeMode::Dark => self.bg_style_dark = style,
+                ThemeMode::Light => self.bg_style_light = style,
+            }
+        }
         if has_background {
             self.background_opacity = opacity;
         }
@@ -645,9 +1174,15 @@ impl VviseApp {
         if pick_background {
             self.pick_background_image(ctx);
         }
+        if toggle_theme {
+            self.theme = self.theme.toggled();
+            apply_theme(ctx, self.theme);
+            ctx.request_repaint();
+        }
     }
 
     fn draw_drop_zone(&mut self, ui: &mut egui::Ui, height: f32) {
+        let p = self.palette();
         let working = self.is_working();
         let hovering = ui.ctx().input(|input| !input.raw.hovered_files.is_empty());
         let sense = if working {
@@ -663,14 +1198,13 @@ impl VviseApp {
         };
         let active = (response.hovered() || hovering) && !working;
         let loaded = self.input_path.is_some();
-        let glow = active || loaded;
 
         let (fill, border, bracket) = if active {
-            (ACTIVE_FILL, ACCENT_HOVER, ACCENT_HOT)
+            (p.active_fill, p.accent_hover, p.accent_hover)
         } else if loaded {
-            (LOADED_FILL, ACCENT, ACCENT)
+            (p.loaded_fill, p.accent, p.accent)
         } else {
-            (PANEL, BORDER, ACCENT_DARK)
+            (p.panel, p.border, p.accent_dark)
         };
         let painter = ui.painter();
         painter.rect_filled(rect, CornerRadius::ZERO, fill);
@@ -679,7 +1213,7 @@ impl VviseApp {
                 rect.left_top() + vec2(1.0, 1.0),
                 rect.right_top() + vec2(-1.0, 1.0),
             ],
-            Stroke::new(1.0, PANEL_SHADOW),
+            Stroke::new(1.0, p.panel_shadow),
         );
         painter.rect_stroke(
             rect,
@@ -690,11 +1224,11 @@ impl VviseApp {
         draw_corner_brackets(painter, rect, bracket, 12.0, 2.0);
 
         let tag_color = if active {
-            ACCENT_HOT
+            p.accent_hot
         } else if loaded {
-            ACCENT_HOVER
+            p.accent_hover
         } else {
-            MUTED
+            p.muted
         };
         let marker = Rect::from_min_size(rect.min + vec2(14.0, 14.0), vec2(6.0, 6.0));
         painter.rect_filled(marker, CornerRadius::ZERO, bracket);
@@ -706,98 +1240,52 @@ impl VviseApp {
             tag_color,
         );
 
-        // Multi-ring crimson crosshair.
+        // Simple single-ring blood-crimson crosshair.
         let compact = rect.height() < 248.0;
         let radius = (rect.height() * 0.19).clamp(30.0, 122.0);
         let center = pos2(rect.center().x, rect.top() + rect.height() * 0.41);
-        let hot = if active {
-            ACCENT_HOT
+        let ring_color = if active {
+            p.accent_hover
         } else if loaded {
-            ACCENT_HOVER
+            p.accent
         } else {
-            ACCENT
+            p.accent_dark
         };
-        let bright = if active {
-            ACCENT_HOT
+        let tick_color = if active || loaded {
+            p.accent_hover
+        } else {
+            p.accent
+        };
+        let dot_color = if active {
+            p.accent_hot
         } else if loaded {
-            ACCENT
+            p.accent_hover
         } else {
-            ACCENT_DARK
+            p.accent
         };
-        let dim = if glow {
-            Color32::from_rgba_unmultiplied(239, 68, 68, 155)
-        } else {
-            Color32::from_rgba_unmultiplied(153, 27, 27, 175)
-        };
-        if glow {
+        if active || loaded {
             painter.circle_filled(
-                center,
-                radius * 1.55,
-                Color32::from_rgba_unmultiplied(220, 38, 38, 14),
-            );
-            painter.circle_filled(
-                center,
-                radius * 1.12,
-                Color32::from_rgba_unmultiplied(220, 38, 38, 18),
-            );
-        }
-        for start in [12.0f32, 102.0, 192.0, 282.0] {
-            draw_arc(
-                painter,
                 center,
                 radius,
-                start,
-                start + 66.0,
-                Stroke::new(1.6, bright),
-            );
-            draw_arc(
-                painter,
-                center,
-                radius + 7.0,
-                start + 8.0,
-                start + 58.0,
-                Stroke::new(1.0, dim),
+                Color32::from_rgba_unmultiplied(
+                    p.accent.r(),
+                    p.accent.g(),
+                    p.accent.b(),
+                    if active { 22 } else { 12 },
+                ),
             );
         }
-        painter.circle_stroke(center, radius * 0.67, Stroke::new(1.0, dim));
-        painter.circle_filled(
-            center,
-            radius * 0.31,
-            Color32::from_rgba_unmultiplied(220, 38, 38, if glow { 26 } else { 12 }),
-        );
-        painter.circle_stroke(center, radius * 0.31, Stroke::new(1.4, bright));
-        let arm = Stroke::new(1.0, dim);
-        let reach = radius * 0.94;
-        let inner_gap = radius * 0.38;
-        for (dx, dy) in [(1.0f32, 0.0f32), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
-            let dir = vec2(dx, dy);
-            painter.line_segment([center + dir * inner_gap, center + dir * reach], arm);
-        }
+        painter.circle_stroke(center, radius, Stroke::new(1.4, ring_color));
+        let tick_inner = radius + 5.0;
         let tick_outer = radius + if compact { 12.0 } else { 16.0 };
         for (dx, dy) in [(1.0f32, 0.0f32), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
             let dir = vec2(dx, dy);
             painter.line_segment(
-                [center + dir * (radius + 3.0), center + dir * tick_outer],
-                Stroke::new(2.0, hot),
+                [center + dir * tick_inner, center + dir * tick_outer],
+                Stroke::new(1.8, tick_color),
             );
         }
-        for (dx, dy) in [
-            (0.707f32, 0.707f32),
-            (-0.707, 0.707),
-            (0.707, -0.707),
-            (-0.707, -0.707),
-        ] {
-            let dir = vec2(dx, dy);
-            painter.line_segment(
-                [
-                    center + dir * (radius * 0.78),
-                    center + dir * (radius * 0.93),
-                ],
-                Stroke::new(1.2, dim),
-            );
-        }
-        painter.circle_filled(center, 2.3, hot);
-        painter.circle_stroke(center, 4.8, Stroke::new(1.0, dim));
+        painter.circle_filled(center, 2.3, dot_color);
 
         // Source information callouts on angled leader lines.
         let source = self.source.as_ref();
@@ -815,20 +1303,20 @@ impl VviseApp {
         } else {
             ("--".to_string(), "--:--".to_string(), "--".to_string())
         };
-        let value_color = if loaded { TEXT } else { FAINT };
+        let value_color = if loaded { p.text } else { p.faint };
         let callout_tag = if active {
-            ACCENT_HOT
+            p.accent_hot
         } else if loaded {
-            ACCENT_HOVER
+            p.accent_hover
         } else {
-            Color32::from_rgb(0x7A, 0x24, 0x28)
+            p.accent_dark
         };
         let line_color = if active {
-            ACCENT_HOT
+            p.accent_hot
         } else if loaded {
-            ACCENT
+            p.accent
         } else {
-            Color32::from_rgb(0x5A, 0x1D, 0x24)
+            p.accent_dark
         };
         let text_y_top = rect.top() + if compact { 28.0 } else { 37.0 };
         let text_y_bottom = rect.bottom() - if compact { 32.0 } else { 42.0 };
@@ -874,7 +1362,7 @@ impl VviseApp {
                 font_size: callout_font,
             },
         ] {
-            draw_herschel_callout(painter, &spec);
+            draw_herschel_callout(painter, &spec, &p);
         }
 
         let large = !compact && rect.height() >= 375.0;
@@ -903,7 +1391,11 @@ impl VviseApp {
         } else {
             "Click or drag to select a video"
         };
-        let title_color = if loaded || active { ACCENT_HOT } else { TEXT };
+        let title_color = if loaded || active {
+            p.accent_hot
+        } else {
+            p.text
+        };
         let title_y = center.y + radius + if compact { 14.0 } else { 21.0 };
         painter.text(
             pos2(center.x, title_y),
@@ -933,7 +1425,7 @@ impl VviseApp {
             } else {
                 10.0
             }),
-            MUTED,
+            p.muted,
         );
 
         if response.clicked() && !working {
@@ -943,26 +1435,27 @@ impl VviseApp {
 }
 impl VviseApp {
     fn draw_output(&mut self, ui: &mut egui::Ui) {
+        let p = self.palette();
         let working = self.is_working();
         let has_input = self.input_path.is_some();
         let editable = has_input && !working;
         let mut filename_changed = false;
         let mut change_folder = false;
 
-        tactical_card(ui, ACCENT_DARK, |ui| {
+        tactical_card(ui, &p, p.card_bracket, |ui| {
             ui.set_min_width(ui.available_width());
-            section_heading(ui, "OUTPUT");
-            ui.label(mono("OUTPUT FILENAME", 10.0, MUTED));
+            section_heading(ui, &p, "OUTPUT");
+            ui.label(mono("OUTPUT FILENAME", 10.0, p.muted));
             let hint = if has_input {
                 "output_vvise.mp4"
             } else {
                 "Select a video file first"
             };
             ui.scope(|ui| {
-                ui.style_mut().visuals.extreme_bg_color = FIELD_BG;
-                ui.style_mut().visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, BORDER);
-                ui.style_mut().visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, ACCENT);
-                ui.style_mut().visuals.widgets.active.bg_stroke = Stroke::new(1.0, ACCENT_HOVER);
+                ui.style_mut().visuals.extreme_bg_color = p.field_bg;
+                ui.style_mut().visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, p.border);
+                ui.style_mut().visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, p.accent);
+                ui.style_mut().visuals.widgets.active.bg_stroke = Stroke::new(1.0, p.accent_hover);
             });
             let response = ui
                 .add_enabled_ui(editable, |ui| {
@@ -986,9 +1479,9 @@ impl VviseApp {
                 .unwrap_or_else(|| "Select a video file first".to_string());
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 7.0;
-                ui.label(mono("SAVE FOLDER", 10.0, MUTED));
+                ui.label(mono("SAVE FOLDER", 10.0, p.muted));
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                    let change = egui::Button::new(mono("Change...", 11.0, TEXT))
+                    let change = egui::Button::new(mono("Change...", 11.0, p.text))
                         .corner_radius(CornerRadius::ZERO)
                         .min_size(vec2(80.0, 26.0));
                     if ui.add_enabled(editable, change).clicked() {
@@ -996,7 +1489,7 @@ impl VviseApp {
                     }
                     ui.add_space(3.0);
                     let label =
-                        ui.add(egui::Label::new(mono(&folder_text, 10.5, MUTED)).truncate());
+                        ui.add(egui::Label::new(mono(&folder_text, 10.5, p.muted)).truncate());
                     if has_folder {
                         label.on_hover_text(folder_text);
                     }
@@ -1013,10 +1506,11 @@ impl VviseApp {
     }
 
     fn draw_settings(&mut self, ui: &mut egui::Ui) {
+        let p = self.palette();
         let working = self.is_working();
-        tactical_card(ui, ACCENT_DARK, |ui| {
+        tactical_card(ui, &p, p.card_bracket, |ui| {
             ui.set_min_width(ui.available_width());
-            section_heading(ui, "ENCODING MODE");
+            section_heading(ui, &p, "ENCODING MODE");
 
             let gap = 7.0;
             let tab_width = ((ui.available_width() - gap) / 2.0).max(88.0);
@@ -1024,6 +1518,7 @@ impl VviseApp {
                 ui.spacing_mut().item_spacing.x = gap;
                 if mode_button(
                     ui,
+                    &p,
                     "TARGET SIZE",
                     self.mode == InputMode::TargetSize,
                     tab_width,
@@ -1034,6 +1529,7 @@ impl VviseApp {
                 }
                 if mode_button(
                     ui,
+                    &p,
                     "QUALITY (CRF)",
                     self.mode == InputMode::Quality,
                     tab_width,
@@ -1046,18 +1542,18 @@ impl VviseApp {
 
             match self.mode {
                 InputMode::TargetSize => {
-                    ui.label(mono("TARGET SIZE", 12.0, TEXT).strong());
+                    ui.label(mono("TARGET SIZE", 12.0, p.text).strong());
                     let field_width = ui.available_width();
                     ui.scope(|ui| {
                         let style = ui.style_mut();
                         style.override_font_id = Some(FontId::monospace(16.5));
                         let widgets = &mut style.visuals.widgets;
-                        widgets.inactive.weak_bg_fill = FIELD_BG;
-                        widgets.hovered.weak_bg_fill = CARD_ALT;
-                        widgets.active.weak_bg_fill = CARD_ALT;
-                        widgets.inactive.bg_stroke = Stroke::new(1.0, BORDER);
-                        widgets.hovered.bg_stroke = Stroke::new(1.0, ACCENT);
-                        widgets.active.bg_stroke = Stroke::new(1.0, ACCENT_HOVER);
+                        widgets.inactive.weak_bg_fill = p.field_bg;
+                        widgets.hovered.weak_bg_fill = p.card_alt;
+                        widgets.active.weak_bg_fill = p.card_alt;
+                        widgets.inactive.bg_stroke = Stroke::new(1.0, p.border);
+                        widgets.hovered.bg_stroke = Stroke::new(1.0, p.accent);
+                        widgets.active.bg_stroke = Stroke::new(1.0, p.accent_hover);
                         ui.add_enabled(
                             !working,
                             egui::DragValue::new(&mut self.size_mb)
@@ -1074,13 +1570,13 @@ impl VviseApp {
                     } else {
                         "Two-pass H.264 with strict size check."
                     };
-                    ui.label(mono(note, 10.0, MUTED));
+                    ui.label(mono(note, 10.0, p.muted));
                 }
                 InputMode::Quality => {
                     ui.horizontal(|ui| {
-                        ui.label(mono(format!("CRF {}", self.crf), 14.0, TEXT).strong());
+                        ui.label(mono(format!("CRF {}", self.crf), 14.0, p.text).strong());
                         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                            ui.label(mono("18 = higher quality, 35 = smaller file", 9.5, MUTED));
+                            ui.label(mono("18 = higher quality, 35 = smaller file", 9.5, p.muted));
                         });
                     });
                     let slider_width = ui.available_width();
@@ -1096,7 +1592,7 @@ impl VviseApp {
                     ui.label(mono(
                         "Lower CRF keeps more quality and makes a larger file.",
                         10.0,
-                        MUTED,
+                        p.muted,
                     ));
                 }
             }
@@ -1105,14 +1601,14 @@ impl VviseApp {
             let (rule_rect, _) =
                 ui.allocate_exact_size(vec2(ui.available_width(), 1.0), egui::Sense::hover());
             ui.painter()
-                .rect_filled(rule_rect, CornerRadius::ZERO, BORDER_SOFT);
+                .rect_filled(rule_rect, CornerRadius::ZERO, p.border_soft);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 let response = ui.add_enabled(
                     !working,
                     egui::Checkbox::new(
                         &mut self.use_gpu,
-                        mono("Use GPU acceleration", 12.0, TEXT),
+                        mono("Use GPU acceleration", 12.0, p.text),
                     ),
                 );
                 if response.changed() && self.use_gpu && !self.gpu_detected {
@@ -1126,11 +1622,11 @@ impl VviseApp {
                             ui.label(mono(
                                 format!("// {}", encoder.ffmpeg_name()),
                                 10.0,
-                                ACCENT_HOT,
+                                p.accent_hot,
                             ));
                         }
                         None => {
-                            ui.label(mono("// none found, using libx264", 10.0, MUTED));
+                            ui.label(mono("// none found, using libx264", 10.0, p.muted));
                         }
                     }
                 }
@@ -1145,17 +1641,18 @@ impl VviseApp {
                         "Probes NVENC, AMF, or QSV, then falls back to libx264 if needed."
                     }
                 };
-                ui.label(mono(note, 10.0, MUTED));
+                ui.label(mono(note, 10.0, p.muted));
             }
         });
     }
 
     fn draw_resolution(&mut self, ui: &mut egui::Ui) {
+        let p = self.palette();
         let working = self.is_working();
         let source_info = self.source.as_ref().and_then(|media| media.info);
-        tactical_card(ui, ACCENT_DARK, |ui| {
+        tactical_card(ui, &p, p.card_bracket, |ui| {
             ui.set_min_width(ui.available_width());
-            section_heading(ui, "RESOLUTION");
+            section_heading(ui, &p, "RESOLUTION");
 
             let gap = 7.0;
             let tab_width = ((ui.available_width() - gap * 3.0) / 4.0).max(50.0);
@@ -1165,6 +1662,7 @@ impl VviseApp {
                     let label = format!("{percent}%");
                     if mode_button(
                         ui,
+                        &p,
                         &label,
                         self.resolution_percent == percent,
                         tab_width,
@@ -1184,11 +1682,12 @@ impl VviseApp {
                 None if self.resolution_percent >= 100 => "Output: source resolution".to_string(),
                 None => format!("Output: {}% of source resolution", self.resolution_percent),
             };
-            ui.label(mono(note, 10.0, MUTED));
+            ui.label(mono(note, 10.0, p.muted));
         });
     }
 
     fn draw_compress(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, height: f32) {
+        let p = self.palette();
         let working = self.is_working();
         let enabled = self.input_path.is_some() && !working;
         let label = if working {
@@ -1198,6 +1697,7 @@ impl VviseApp {
         };
         if accent_button(
             ui,
+            &p,
             &label,
             enabled,
             vec2(ui.available_width(), height),
@@ -1208,40 +1708,41 @@ impl VviseApp {
     }
 
     fn draw_progress(&self, ui: &mut egui::Ui) {
+        let p = self.palette();
         let percent = self.displayed_progress.clamp(0.0, 1.0) * 100.0;
-        tactical_card(ui, ACCENT, |ui| {
+        tactical_card(ui, &p, p.accent, |ui| {
             ui.set_min_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 5.0;
             ui.horizontal(|ui| {
-                ui.label(mono("ENCODING", 10.5, MUTED).strong());
+                ui.label(mono("ENCODING", 10.5, p.muted).strong());
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(mono(format!("{percent:.0}%"), 14.0, ACCENT_HOT).strong());
+                    ui.label(mono(format!("{percent:.0}%"), 14.0, p.accent_hot).strong());
                 });
             });
             let (bar, _) =
                 ui.allocate_exact_size(vec2(ui.available_width(), 12.0), egui::Sense::hover());
-            paint_progress_bar(ui.painter(), bar, self.displayed_progress);
+            paint_progress_bar(ui.painter(), bar, self.displayed_progress, &p);
             let label = if self.status_label.trim().is_empty() {
                 "Preparing...".to_string()
             } else {
                 self.status_label.clone()
             };
-            ui.add(egui::Label::new(mono(label, 10.0, MUTED)).truncate());
+            ui.add(egui::Label::new(mono(label, 10.0, p.muted)).truncate());
         });
     }
 }
 
-fn draw_done(ui: &mut egui::Ui, result: &JobResult) {
-    tactical_card(ui, ACCENT, |ui| {
+fn draw_done(ui: &mut egui::Ui, p: &Palette, result: &JobResult) {
+    tactical_card(ui, p, p.accent, |ui| {
         ui.set_min_width(ui.available_width());
         ui.spacing_mut().item_spacing.y = 5.0;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 5.0;
-            ui.label(mono("COMPLETE", 11.0, ACCENT_HOT).strong());
+            ui.label(mono("COMPLETE", 11.0, p.accent_hot).strong());
             if result.input_bytes > 0 {
                 let ratio = result.output_bytes as f64 / result.input_bytes as f64 * 100.0;
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(mono(format!("{ratio:.1}% of original"), 10.0, MUTED));
+                    ui.label(mono(format!("{ratio:.1}% of original"), 10.0, p.muted));
                 });
             }
         });
@@ -1255,12 +1756,12 @@ fn draw_done(ui: &mut egui::Ui, result: &JobResult) {
                         format_bytes(result.output_bytes)
                     ),
                     13.5,
-                    TEXT,
+                    p.text,
                 )
                 .strong(),
             );
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                let open = egui::Button::new(mono("Open Output Folder", 10.0, TEXT))
+                let open = egui::Button::new(mono("Open Output Folder", 10.0, p.text))
                     .corner_radius(CornerRadius::ZERO)
                     .min_size(vec2(154.0, 28.0));
                 if ui.add(open).clicked() {
@@ -1274,15 +1775,15 @@ fn draw_done(ui: &mut egui::Ui, result: &JobResult) {
             result.method.clone()
         };
         let detail = format!("{method} // {}", result.output.display());
-        let detail_label = ui.add(egui::Label::new(mono(&detail, 9.5, MUTED)).truncate());
+        let detail_label = ui.add(egui::Label::new(mono(&detail, 9.5, p.muted)).truncate());
         detail_label.on_hover_text(detail);
     });
 }
 
-fn draw_error(ui: &mut egui::Ui, message: &str) {
+fn draw_error(ui: &mut egui::Ui, p: &Palette, message: &str) {
     let response = egui::Frame::new()
-        .fill(ERROR_FILL)
-        .stroke(Stroke::new(1.0, ERROR_BORDER))
+        .fill(p.error_fill)
+        .stroke(Stroke::new(1.0, p.error_border))
         .corner_radius(CornerRadius::ZERO)
         .inner_margin(egui::Margin::symmetric(12, 9))
         .show(ui, |ui| {
@@ -1290,11 +1791,11 @@ fn draw_error(ui: &mut egui::Ui, message: &str) {
             ui.spacing_mut().item_spacing.y = 4.0;
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 5.0;
-                ui.label(mono("ERROR", 11.0, ACCENT).strong());
-                ui.label(mono("COMPRESSION FAILED", 12.0, ERROR).strong());
+                ui.label(mono("ERROR", 11.0, p.accent).strong());
+                ui.label(mono("COMPRESSION FAILED", 12.0, p.error).strong());
             });
             let clipped = elide(message, 150);
-            let label = ui.add(egui::Label::new(mono(&clipped, 10.3, TEXT)).wrap());
+            let label = ui.add(egui::Label::new(mono(&clipped, 10.3, p.text)).wrap());
             if clipped != message {
                 label.on_hover_text(message);
             }
@@ -1306,9 +1807,9 @@ fn draw_error(ui: &mut egui::Ui, message: &str) {
             rect.left_top() + vec2(1.0, 1.0),
             rect.right_top() + vec2(-1.0, 1.0),
         ],
-        Stroke::new(1.0, PANEL_SHADOW),
+        Stroke::new(1.0, p.panel_shadow),
     );
-    draw_corner_brackets(painter, rect, ACCENT_DARK, BRACKET_ARM, 1.5);
+    draw_corner_brackets(painter, rect, p.card_bracket, BRACKET_ARM, 1.5);
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1330,7 +1831,7 @@ struct CalloutSpec {
     font_size: f32,
 }
 
-fn draw_herschel_callout(painter: &egui::Painter, spec: &CalloutSpec) {
+fn draw_herschel_callout(painter: &egui::Painter, spec: &CalloutSpec, p: &Palette) {
     let font = FontId::monospace(spec.font_size);
     let tag_galley = painter.layout_no_wrap(spec.tag.to_string(), font.clone(), spec.tag_color);
     let val_galley = painter.layout_no_wrap(spec.value.clone(), font, spec.value_color);
@@ -1367,26 +1868,8 @@ fn draw_herschel_callout(painter: &egui::Painter, spec: &CalloutSpec) {
         Stroke::new(1.3, spec.line_color),
     );
     painter.line_segment([corner, spec.anchor], Stroke::new(1.1, spec.line_color));
-    painter.circle_filled(spec.anchor, 3.4, PANEL);
+    painter.circle_filled(spec.anchor, 3.4, p.panel);
     painter.circle_filled(spec.anchor, 2.1, spec.line_color);
-}
-
-fn draw_arc(
-    painter: &egui::Painter,
-    center: Pos2,
-    radius: f32,
-    start_deg: f32,
-    end_deg: f32,
-    stroke: Stroke,
-) {
-    let segments = (((end_deg - start_deg).abs()) / 6.0).ceil().max(2.0) as usize;
-    let mut points = Vec::with_capacity(segments + 1);
-    for step in 0..=segments {
-        let t = step as f32 / segments as f32;
-        let angle = (start_deg + (end_deg - start_deg) * t).to_radians();
-        points.push(center + vec2(angle.cos() * radius, angle.sin() * radius));
-    }
-    painter.add(egui::Shape::line(points, stroke));
 }
 
 fn draw_corner_brackets(
@@ -1416,29 +1899,29 @@ fn draw_corner_brackets(
     painter.line_segment([br, pos2(br.x, br.y - arm)], stroke);
 }
 
-fn paint_progress_bar(painter: &egui::Painter, rect: Rect, fraction: f32) {
+fn paint_progress_bar(painter: &egui::Painter, rect: Rect, fraction: f32, p: &Palette) {
     if rect.width() <= 0.0 || rect.height() <= 0.0 {
         return;
     }
-    painter.rect_filled(rect, CornerRadius::ZERO, TRACK);
+    painter.rect_filled(rect, CornerRadius::ZERO, p.track);
     let fraction = fraction.clamp(0.0, 1.0);
     let fill_width = rect.width() * fraction;
     if fill_width > 0.5 {
         let fill = Rect::from_min_size(rect.min, vec2(fill_width, rect.height()));
-        painter.rect_filled(fill, CornerRadius::ZERO, ACCENT);
+        painter.rect_filled(fill, CornerRadius::ZERO, p.accent);
         painter.line_segment(
             [
                 pos2(fill.left() + 1.0, fill.top() + 1.5),
                 pos2(fill.right() - 1.0, fill.top() + 1.5),
             ],
-            Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 170, 170, 80)),
+            Stroke::new(1.0, p.progress_highlight),
         );
         painter.line_segment(
             [
                 pos2(fill.left() + 1.0, fill.bottom() - 1.5),
                 pos2(fill.right() - 1.0, fill.bottom() - 1.5),
             ],
-            Stroke::new(1.0, ACCENT_DARK),
+            Stroke::new(1.0, p.accent_dark),
         );
         if fill_width < rect.width() - 1.0 {
             painter.line_segment(
@@ -1446,7 +1929,7 @@ fn paint_progress_bar(painter: &egui::Painter, rect: Rect, fraction: f32) {
                     pos2(fill.right() - 0.5, rect.top() + 1.0),
                     pos2(fill.right() - 0.5, rect.bottom() - 1.0),
                 ],
-                Stroke::new(1.5, ACCENT_HOT),
+                Stroke::new(1.5, p.accent_hot),
             );
         }
     }
@@ -1454,18 +1937,19 @@ fn paint_progress_bar(painter: &egui::Painter, rect: Rect, fraction: f32) {
         let x = rect.left() + rect.width() * index as f32 / 10.0;
         painter.line_segment(
             [pos2(x, rect.top() + 1.0), pos2(x, rect.bottom() - 1.0)],
-            Stroke::new(1.0, PANEL_SHADOW),
+            Stroke::new(1.0, p.progress_grid),
         );
     }
     painter.rect_stroke(
         rect,
         CornerRadius::ZERO,
-        Stroke::new(1.0, BORDER_SOFT),
+        Stroke::new(1.0, p.border_soft),
         StrokeKind::Inside,
     );
 }
 
-fn configure_style(ctx: &egui::Context) {
+fn apply_theme(ctx: &egui::Context, theme: ThemeMode) {
+    let p = Palette::for_theme(theme);
     ctx.set_theme(egui::ThemePreference::Dark);
     ctx.style_mut_of(egui::Theme::Dark, |style| {
         style.spacing.item_spacing = vec2(9.0, 5.0);
@@ -1486,33 +1970,34 @@ fn configure_style(ctx: &egui::Context) {
                 .insert(text_style, FontId::new(size, FontFamily::Monospace));
         }
         let visuals = &mut style.visuals;
-        visuals.panel_fill = BG;
-        visuals.window_fill = BG;
-        visuals.extreme_bg_color = FIELD_BG;
-        visuals.faint_bg_color = Color32::from_rgb(0x17, 0x17, 0x1B);
-        visuals.override_text_color = Some(TEXT);
-        visuals.selection.bg_fill = ACCENT;
-        visuals.selection.stroke = Stroke::new(1.0, Color32::WHITE);
-        visuals.hyperlink_color = ACCENT_HOT;
-        visuals.widgets.noninteractive.bg_fill = PANEL;
-        visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, BORDER);
-        visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, TEXT);
+        visuals.panel_fill = p.bg;
+        visuals.window_fill = p.panel;
+        visuals.window_stroke = Stroke::new(1.0, p.border);
+        visuals.extreme_bg_color = p.field_bg;
+        visuals.faint_bg_color = p.faint_bg;
+        visuals.override_text_color = Some(p.text);
+        visuals.selection.bg_fill = p.accent;
+        visuals.selection.stroke = Stroke::new(1.0, p.text_on_accent);
+        visuals.hyperlink_color = p.accent_hot;
+        visuals.widgets.noninteractive.bg_fill = p.panel;
+        visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, p.border);
+        visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, p.text);
         visuals.widgets.noninteractive.corner_radius = CornerRadius::ZERO;
-        visuals.widgets.inactive.weak_bg_fill = CARD_ALT;
-        visuals.widgets.inactive.bg_fill = TRACK;
-        visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, BORDER);
-        visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, TEXT);
-        visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(0x25, 0x20, 0x24);
-        visuals.widgets.hovered.bg_fill = CARD_ALT;
-        visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, ACCENT);
-        visuals.widgets.hovered.fg_stroke = Stroke::new(1.0, Color32::WHITE);
-        visuals.widgets.active.weak_bg_fill = ACCENT_DARK;
-        visuals.widgets.active.bg_fill = ACCENT;
-        visuals.widgets.active.bg_stroke = Stroke::new(1.0, ACCENT_HOT);
-        visuals.widgets.active.fg_stroke = Stroke::new(1.0, Color32::WHITE);
-        visuals.widgets.open.weak_bg_fill = CARD_ALT;
-        visuals.widgets.open.bg_fill = ACCENT;
-        visuals.widgets.open.bg_stroke = Stroke::new(1.0, ACCENT_HOVER);
+        visuals.widgets.inactive.weak_bg_fill = p.card_alt;
+        visuals.widgets.inactive.bg_fill = p.track;
+        visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, p.border);
+        visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, p.text);
+        visuals.widgets.hovered.weak_bg_fill = p.hover_fill;
+        visuals.widgets.hovered.bg_fill = p.card_alt;
+        visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, p.accent);
+        visuals.widgets.hovered.fg_stroke = Stroke::new(1.0, p.text);
+        visuals.widgets.active.weak_bg_fill = p.accent_dark;
+        visuals.widgets.active.bg_fill = p.accent;
+        visuals.widgets.active.bg_stroke = Stroke::new(1.0, p.accent_hover);
+        visuals.widgets.active.fg_stroke = Stroke::new(1.0, p.text_on_accent);
+        visuals.widgets.open.weak_bg_fill = p.card_alt;
+        visuals.widgets.open.bg_fill = p.accent;
+        visuals.widgets.open.bg_stroke = Stroke::new(1.0, p.accent_hover);
         visuals.widgets.inactive.corner_radius = CornerRadius::ZERO;
         visuals.widgets.hovered.corner_radius = CornerRadius::ZERO;
         visuals.widgets.active.corner_radius = CornerRadius::ZERO;
@@ -1520,20 +2005,21 @@ fn configure_style(ctx: &egui::Context) {
     });
 }
 
-fn card_frame() -> egui::Frame {
+fn card_frame(p: &Palette) -> egui::Frame {
     egui::Frame::new()
-        .fill(PANEL)
-        .stroke(Stroke::new(1.0, BORDER))
+        .fill(p.panel)
+        .stroke(Stroke::new(1.0, p.border))
         .corner_radius(CornerRadius::ZERO)
         .inner_margin(egui::Margin::symmetric(12, 9))
 }
 
 fn tactical_card<R>(
     ui: &mut egui::Ui,
+    p: &Palette,
     accent: Color32,
     add_contents: impl FnOnce(&mut egui::Ui) -> R,
 ) -> R {
-    let response = card_frame().show(ui, |ui| {
+    let response = card_frame(p).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 5.0;
         add_contents(ui)
     });
@@ -1544,19 +2030,19 @@ fn tactical_card<R>(
             rect.left_top() + vec2(1.0, 1.0),
             rect.right_top() + vec2(-1.0, 1.0),
         ],
-        Stroke::new(1.0, PANEL_SHADOW),
+        Stroke::new(1.0, p.panel_shadow),
     );
     draw_corner_brackets(painter, rect, accent, BRACKET_ARM, 1.5);
     response.inner
 }
 
-fn section_heading(ui: &mut egui::Ui, title: &str) {
+fn section_heading(ui: &mut egui::Ui, p: &Palette, title: &str) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
         let (mark_rect, _) = ui.allocate_exact_size(vec2(4.0, 13.0), egui::Sense::hover());
         ui.painter()
-            .rect_filled(mark_rect, CornerRadius::ZERO, ACCENT);
-        ui.label(mono(title, 11.0, TEXT).strong());
+            .rect_filled(mark_rect, CornerRadius::ZERO, p.accent);
+        ui.label(mono(title, 11.0, p.text).strong());
     });
 }
 
@@ -1564,17 +2050,141 @@ fn mono(text: impl Into<String>, size: f32, color: Color32) -> RichText {
     RichText::new(text).monospace().size(size).color(color)
 }
 
-fn header_button(ui: &mut egui::Ui, label: &str, min_width: f32) -> egui::Response {
+fn draw_header_brand(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    show_subtitle: bool,
+    title_color: Color32,
+    subtitle_color: Color32,
+) {
+    let (mark_rect, _) = ui.allocate_exact_size(vec2(6.0, 36.0), egui::Sense::hover());
+    let painter = ui.painter();
+    painter.rect_filled(mark_rect, CornerRadius::ZERO, p.accent);
+    painter.rect_filled(
+        Rect::from_min_max(
+            pos2(mark_rect.left(), mark_rect.bottom() - 11.0),
+            mark_rect.max,
+        ),
+        CornerRadius::ZERO,
+        p.accent_dark,
+    );
+    ui.add_space(5.0);
+    ui.label(mono("VVise", 26.0, title_color).strong());
+    if show_subtitle {
+        ui.add_space(3.0);
+        ui.label(mono("H.264 Video Compression", 11.0, subtitle_color));
+    }
+}
+
+fn style_header_widgets(widgets: &mut egui::style::Widgets, p: &Palette) {
+    widgets.inactive.weak_bg_fill = p.header_button_fill;
+    widgets.hovered.weak_bg_fill = p.header_button_hover;
+    widgets.active.weak_bg_fill = p.header_button_active;
+    widgets.inactive.bg_stroke = Stroke::new(1.0, p.border_soft);
+    widgets.hovered.bg_stroke = Stroke::new(1.0, p.accent);
+    widgets.active.bg_stroke = Stroke::new(1.0, p.accent_hover);
+}
+
+fn draw_sun_icon(painter: &egui::Painter, center: Pos2, color: Color32) {
+    let stroke = Stroke::new(1.2, color);
+    painter.circle_stroke(center, 3.0, stroke);
+    for index in 0..8 {
+        let angle = index as f32 * std::f32::consts::TAU / 8.0;
+        let dir = vec2(angle.cos(), angle.sin());
+        painter.line_segment([center + dir * 5.0, center + dir * 6.8], stroke);
+    }
+}
+
+fn draw_moon_icon(painter: &egui::Painter, center: Pos2, color: Color32, cutout: Color32) {
+    painter.circle_filled(center + vec2(-0.4, 0.0), 5.4, color);
+    painter.circle_filled(center + vec2(2.4, -1.7), 4.7, cutout);
+}
+
+fn theme_toggle_button(ui: &mut egui::Ui, p: &Palette, theme: ThemeMode) -> bool {
+    let tooltip = theme.toggle_tooltip();
     ui.scope(|ui| {
         let widgets = &mut ui.style_mut().visuals.widgets;
-        widgets.inactive.weak_bg_fill = Color32::from_rgba_unmultiplied(22, 22, 27, 220);
-        widgets.hovered.weak_bg_fill = CARD_ALT;
-        widgets.active.weak_bg_fill = ACCENT_DARK;
-        widgets.inactive.bg_stroke = Stroke::new(1.0, BORDER_SOFT);
-        widgets.hovered.bg_stroke = Stroke::new(1.0, ACCENT);
-        widgets.active.bg_stroke = Stroke::new(1.0, ACCENT_HOVER);
+        style_header_widgets(widgets, p);
+        widgets.inactive.weak_bg_fill = p.header_button_solid;
+        let response = ui.add(
+            egui::Button::new("")
+                .min_size(vec2(26.0, 26.0))
+                .corner_radius(CornerRadius::ZERO),
+        );
+        let painter = ui.painter();
+        match theme.toggle_icon() {
+            ThemeIcon::Sun => draw_sun_icon(painter, response.rect.center(), p.text),
+            ThemeIcon::Moon => {
+                let cutout = if response.hovered() {
+                    p.header_button_hover
+                } else {
+                    p.header_button_solid
+                };
+                draw_moon_icon(painter, response.rect.center(), p.text, cutout);
+            }
+        }
+        response.on_hover_text(tooltip).clicked()
+    })
+    .inner
+}
+
+fn bg_style_selector(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    label_color: Color32,
+    style: &mut BackgroundStyle,
+    combo_width: f32,
+) {
+    let label_width = ui
+        .painter()
+        .layout_no_wrap("BG Style".to_string(), FontId::monospace(9.5), label_color)
+        .size()
+        .x;
+    let widest_label = BackgroundStyle::ALL
+        .iter()
+        .map(|option| {
+            ui.painter()
+                .layout_no_wrap(option.label().to_string(), FontId::monospace(10.0), p.text)
+                .size()
+                .x
+        })
+        .fold(0.0_f32, f32::max);
+    let combo_width = combo_width.max(widest_label + 38.0);
+    let group_width = label_width + 4.0 + combo_width;
+    ui.allocate_ui_with_layout(
+        vec2(group_width, 26.0),
+        egui::Layout::left_to_right(Align::Center),
+        |ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            ui.label(mono("BG Style", 9.5, label_color));
+            ui.scope(|ui| {
+                style_header_widgets(&mut ui.style_mut().visuals.widgets, p);
+                egui::ComboBox::from_id_salt("vvise_bg_style")
+                    .selected_text(mono(style.label(), 10.0, p.text))
+                    .width(combo_width)
+                    .show_ui(ui, |ui| {
+                        for option in BackgroundStyle::ALL {
+                            let selected = *style == option;
+                            let text = mono(
+                                option.label(),
+                                10.5,
+                                if selected { p.text_on_accent } else { p.text },
+                            );
+                            if ui.selectable_label(selected, text).clicked() {
+                                *style = option;
+                            }
+                        }
+                    });
+            });
+        },
+    );
+}
+
+fn header_button(ui: &mut egui::Ui, p: &Palette, label: &str, min_width: f32) -> egui::Response {
+    ui.scope(|ui| {
+        style_header_widgets(&mut ui.style_mut().visuals.widgets, p);
         ui.add(
-            egui::Button::new(mono(label, 10.0, MUTED))
+            egui::Button::new(mono(label, 10.0, p.muted))
                 .min_size(vec2(min_width, 26.0))
                 .corner_radius(CornerRadius::ZERO),
         )
@@ -1582,27 +2192,37 @@ fn header_button(ui: &mut egui::Ui, label: &str, min_width: f32) -> egui::Respon
     .inner
 }
 
-fn compact_opacity_slider(ui: &mut egui::Ui, value: &mut u8, slider_width: f32) {
-    let group_width = slider_width + 78.0;
+fn compact_opacity_slider(
+    ui: &mut egui::Ui,
+    label_color: Color32,
+    value: &mut u8,
+    slider_width: f32,
+    show_label: bool,
+) {
+    let group_width = slider_width + if show_label { 78.0 } else { 32.0 };
     ui.allocate_ui_with_layout(
         vec2(group_width, 26.0),
         egui::Layout::left_to_right(Align::Center),
         |ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             ui.spacing_mut().slider_width = slider_width;
-            ui.label(mono("Opacity", 9.5, MUTED));
+            if show_label {
+                ui.label(mono("Opacity", 9.5, label_color));
+            }
             ui.add(
                 egui::Slider::new(value, 0..=100)
                     .show_value(false)
                     .trailing_fill(true),
-            );
-            ui.label(mono(format!("{}%", *value), 9.5, MUTED));
+            )
+            .on_hover_text("Background image opacity");
+            ui.label(mono(format!("{}%", *value), 9.5, label_color));
         },
     );
 }
 
 fn mode_button(
     ui: &mut egui::Ui,
+    p: &Palette,
     label: &str,
     selected: bool,
     width: f32,
@@ -1613,23 +2233,23 @@ fn mode_button(
         .monospace()
         .size(12.0)
         .strong()
-        .color(if selected { Color32::WHITE } else { TEXT });
+        .color(if selected { p.text_on_accent } else { p.text });
     ui.scope(|ui| {
         let widgets = &mut ui.style_mut().visuals.widgets;
         if selected {
-            widgets.inactive.weak_bg_fill = ACCENT_DARK;
-            widgets.hovered.weak_bg_fill = ACCENT;
-            widgets.active.weak_bg_fill = ACCENT;
-            widgets.inactive.bg_stroke = Stroke::new(1.0, ACCENT);
-            widgets.hovered.bg_stroke = Stroke::new(1.0, ACCENT_HOT);
-            widgets.active.bg_stroke = Stroke::new(1.0, ACCENT_HOT);
+            widgets.inactive.weak_bg_fill = p.accent_dark;
+            widgets.hovered.weak_bg_fill = p.accent;
+            widgets.active.weak_bg_fill = p.accent;
+            widgets.inactive.bg_stroke = Stroke::new(1.0, p.accent);
+            widgets.hovered.bg_stroke = Stroke::new(1.0, p.accent_hot);
+            widgets.active.bg_stroke = Stroke::new(1.0, p.accent_hot);
         } else {
-            widgets.inactive.weak_bg_fill = FIELD_BG;
-            widgets.hovered.weak_bg_fill = CARD_ALT;
-            widgets.active.weak_bg_fill = CARD_ALT;
-            widgets.inactive.bg_stroke = Stroke::new(1.0, BORDER);
-            widgets.hovered.bg_stroke = Stroke::new(1.0, ACCENT);
-            widgets.active.bg_stroke = Stroke::new(1.0, ACCENT);
+            widgets.inactive.weak_bg_fill = p.field_bg;
+            widgets.hovered.weak_bg_fill = p.card_alt;
+            widgets.active.weak_bg_fill = p.card_alt;
+            widgets.inactive.bg_stroke = Stroke::new(1.0, p.border);
+            widgets.hovered.bg_stroke = Stroke::new(1.0, p.accent);
+            widgets.active.bg_stroke = Stroke::new(1.0, p.accent);
         }
         ui.add_enabled(
             enabled,
@@ -1644,6 +2264,7 @@ fn mode_button(
 
 fn accent_button(
     ui: &mut egui::Ui,
+    p: &Palette,
     label: &str,
     enabled: bool,
     min_size: Vec2,
@@ -1651,22 +2272,21 @@ fn accent_button(
 ) -> bool {
     let (base, hover, pressed, text_color, border, hover_border) = if enabled {
         (
-            ACCENT,
-            ACCENT_HOVER,
-            ACCENT_DARK,
-            Color32::WHITE,
-            ACCENT_DARK,
-            Color32::from_rgb(0xFC, 0xA5, 0xA5),
+            p.accent,
+            p.accent_hover,
+            p.accent_dark,
+            p.text_on_accent,
+            p.accent_dark,
+            p.accent_hot,
         )
     } else {
-        let dim = Color32::from_rgb(0x39, 0x15, 0x1A);
         (
-            dim,
-            dim,
-            dim,
-            Color32::from_rgb(0x8D, 0x5E, 0x66),
-            Color32::from_rgb(0x5A, 0x1C, 0x24),
-            Color32::from_rgb(0x5A, 0x1C, 0x24),
+            p.accent_disabled_fill,
+            p.accent_disabled_fill,
+            p.accent_disabled_fill,
+            p.accent_disabled_text,
+            p.accent_disabled_border,
+            p.accent_disabled_border,
         )
     };
     let response = ui
@@ -1700,14 +2320,14 @@ fn accent_button(
                 rect.left_top() + vec2(1.0, 2.0),
                 rect.right_top() + vec2(-1.0, 2.0),
             ],
-            Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 190, 190, 90)),
+            Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 220, 228, 90)),
         );
         painter.line_segment(
             [
                 rect.left_bottom() + vec2(1.0, -3.0),
                 rect.right_bottom() + vec2(-1.0, -3.0),
             ],
-            Stroke::new(2.0, ACCENT_DARK),
+            Stroke::new(2.0, p.accent_dark),
         );
     }
     response.clicked()
@@ -1836,10 +2456,11 @@ impl VviseApp {
         self.draw_drop_zone(ui, drop_height);
         if has_card {
             ui.add_space(gap);
+            let p = self.palette();
             match &self.job {
                 JobState::Working => self.draw_progress(ui),
-                JobState::Done(result) => draw_done(ui, result),
-                JobState::Failed(message) => draw_error(ui, message),
+                JobState::Done(result) => draw_done(ui, &p, result),
+                JobState::Failed(message) => draw_error(ui, &p, message),
                 JobState::Idle => {}
             }
         }
@@ -1863,10 +2484,11 @@ impl VviseApp {
         self.draw_drop_zone(ui, 292.0);
         if self.has_status_card() {
             ui.add_space(10.0);
+            let p = self.palette();
             match &self.job {
                 JobState::Working => self.draw_progress(ui),
-                JobState::Done(result) => draw_done(ui, result),
-                JobState::Failed(message) => draw_error(ui, message),
+                JobState::Done(result) => draw_done(ui, &p, result),
+                JobState::Failed(message) => draw_error(ui, &p, message),
                 JobState::Idle => {}
             }
         }
@@ -1881,62 +2503,67 @@ impl VviseApp {
     }
 
     fn draw_status_bar(&self, painter: &egui::Painter, rect: Rect, ctx: &egui::Context) {
-        painter.rect_filled(rect, CornerRadius::ZERO, PANEL);
+        let p = self.palette();
+        painter.rect_filled(rect, CornerRadius::ZERO, p.panel);
         painter.line_segment(
             [
                 rect.left_top() + vec2(1.0, 1.0),
                 rect.right_top() + vec2(-1.0, 1.0),
             ],
-            Stroke::new(1.0, PANEL_SHADOW),
+            Stroke::new(1.0, p.panel_shadow),
         );
         painter.rect_stroke(
             rect,
             CornerRadius::ZERO,
-            Stroke::new(1.0, BORDER),
+            Stroke::new(1.0, p.border),
             StrokeKind::Inside,
         );
         painter.rect_filled(
             Rect::from_min_size(rect.min + vec2(1.0, 1.0), vec2(3.0, rect.height() - 2.0)),
             CornerRadius::ZERO,
-            ACCENT,
+            p.accent,
         );
 
         let working = self.is_working();
         let time = ctx.input(|input| input.time);
         let pulse = ((time * 5.0).sin() * 0.5 + 0.5) as f32;
         let (status_text, status_color) = match &self.job {
-            JobState::Idle => ("READY".to_string(), ACCENT_HOT),
+            JobState::Idle => ("READY".to_string(), p.accent_hot),
             JobState::Working => (
                 format!("COMPRESSING {:.0}%", self.displayed_progress * 100.0),
-                ACCENT_HOT,
+                p.accent_hot,
             ),
-            JobState::Done(_) => ("COMPLETE".to_string(), ACCENT_HOT),
-            JobState::Failed(_) => ("ERROR".to_string(), ERROR),
+            JobState::Done(_) => ("COMPLETE".to_string(), p.accent_hot),
+            JobState::Failed(_) => ("ERROR".to_string(), p.error),
         };
         let dot_color = if working {
-            if pulse > 0.5 { ACCENT_HOT } else { ACCENT_DARK }
+            if pulse > 0.5 {
+                p.accent_hot
+            } else {
+                p.accent_dark
+            }
         } else if matches!(self.job, JobState::Failed(_)) {
-            ERROR
+            p.error
         } else if matches!(self.job, JobState::Done(_)) {
-            ACCENT
+            p.accent
         } else if matches!(self.job, JobState::Idle) {
-            ACCENT_HOVER
+            p.accent_hover
         } else {
-            ACCENT_DARK
+            p.accent_dark
         };
         let dot = Rect::from_center_size(pos2(rect.left() + 17.0, rect.center().y), vec2(6.0, 6.0));
         painter.rect_filled(dot, CornerRadius::ZERO, dot_color);
 
         let font = FontId::monospace(11.0);
-        let brand = painter.layout_no_wrap("VVise".to_string(), font.clone(), TEXT);
-        let slash = painter.layout_no_wrap(" // ".to_string(), font.clone(), MUTED);
+        let brand = painter.layout_no_wrap("VVise".to_string(), font.clone(), p.text);
+        let slash = painter.layout_no_wrap(" // ".to_string(), font.clone(), p.muted);
         let status = painter.layout_no_wrap(status_text, font, status_color);
         let x0 = rect.left() + 29.0;
         let top = rect.center().y - brand.size().y * 0.5;
         let brand_w = brand.size().x;
         let slash_w = slash.size().x;
-        painter.galley(pos2(x0, top), brand, TEXT);
-        painter.galley(pos2(x0 + brand_w, top), slash, MUTED);
+        painter.galley(pos2(x0, top), brand, p.text);
+        painter.galley(pos2(x0 + brand_w, top), slash, p.muted);
         painter.galley(
             pos2(x0 + brand_w + slash_w, top),
             status.clone(),
@@ -1970,16 +2597,20 @@ impl VviseApp {
             Align2::RIGHT_CENTER,
             right_clipped,
             FontId::monospace(10.0),
-            MUTED,
+            p.muted,
         );
     }
 }
 
-fn paint_vignette(painter: &egui::Painter, rect: Rect) {
+fn paint_vignette(painter: &egui::Painter, rect: Rect, p: &Palette) {
     let center = rect.center();
-    let corner = Color32::from_rgba_unmultiplied(0, 0, 0, 64);
-    let edge = Color32::from_rgba_unmultiplied(0, 0, 0, 30);
-    let clear = Color32::from_rgba_unmultiplied(0, 0, 0, 0);
+    let (r, g, b, corner_alpha, edge_alpha) = match p.theme {
+        ThemeMode::Dark => (0u8, 0u8, 0u8, 64u8, 30u8),
+        ThemeMode::Light => (15u8, 23u8, 42u8, 18u8, 8u8),
+    };
+    let corner = Color32::from_rgba_unmultiplied(r, g, b, corner_alpha);
+    let edge = Color32::from_rgba_unmultiplied(r, g, b, edge_alpha);
+    let clear = Color32::from_rgba_unmultiplied(r, g, b, 0);
 
     let xs = [rect.left(), center.x, rect.right()];
     let ys = [rect.top(), center.y, rect.bottom()];
@@ -2013,11 +2644,15 @@ fn paint_vignette(painter: &egui::Painter, rect: Rect) {
 fn paint_background(
     painter: &egui::Painter,
     rect: Rect,
-    grain: &egui::TextureHandle,
+    p: &Palette,
+    style: BackgroundStyle,
+    texture: &egui::TextureHandle,
     background: Option<(&egui::TextureHandle, u8)>,
 ) {
-    painter.rect_filled(rect, CornerRadius::ZERO, BG);
-    let grain_uv = Rect::from_min_size(Pos2::ZERO, rect.size() / GRAIN_TILE);
+    let base = style.base_color_for(p.theme);
+    painter.rect_filled(rect, CornerRadius::ZERO, base);
+    let tile_uv = Rect::from_min_size(Pos2::ZERO, rect.size() / GRAIN_TILE);
+    painter.image(texture.id(), rect, tile_uv, Color32::WHITE);
     if let Some((background, opacity_percent)) = background {
         let uv = aspect_fill_uv(background.resolution_vec2(), rect.size());
         painter.image(
@@ -2026,11 +2661,9 @@ fn paint_background(
             uv,
             background_image_tint(opacity_percent),
         );
-        painter.image(grain.id(), rect, grain_uv, grain_over_background_tint());
-    } else {
-        painter.image(grain.id(), rect, grain_uv, Color32::WHITE);
+        painter.image(texture.id(), rect, tile_uv, style.overlay_tint());
     }
-    paint_vignette(painter, rect);
+    paint_vignette(painter, rect, p);
 }
 
 impl eframe::App for VviseApp {
@@ -2064,17 +2697,28 @@ impl eframe::App for VviseApp {
             ctx.request_repaint_after(Duration::from_millis(16));
         }
 
+        let p = self.palette();
+        let background_style = self.active_background_style();
+        let background_texture = self.background_texture().clone();
+        let background_image = self.background_image.clone();
+        let background_opacity = self.background_opacity;
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::ZERO))
+            .frame(
+                egui::Frame::new()
+                    .fill(p.bg)
+                    .inner_margin(egui::Margin::ZERO),
+            )
             .show(ui, |ui| {
                 let full = ui.max_rect();
                 paint_background(
                     ui.painter(),
                     full,
-                    &self.grain,
-                    self.background_image
+                    &p,
+                    background_style,
+                    &background_texture,
+                    background_image
                         .as_ref()
-                        .map(|image| (image, self.background_opacity)),
+                        .map(|image| (image, background_opacity)),
                 );
                 let container = container_rect(full);
                 let status_rect = Rect::from_min_size(
@@ -2359,31 +3003,178 @@ mod tests {
         assert_eq!(scaled_dimensions(641, 359, 25), (160, 88));
     }
 
-    #[test]
-    fn film_grain_is_dirty_industrial_256px_tile() {
-        let grain = generate_film_grain();
-        assert_eq!(grain.resolution(), [256, 256]);
-        assert_eq!(grain.pixels().len(), 256 * 256);
-        assert_eq!(grain, generate_film_grain());
+    fn mean_luma(image: &egui::ColorImage) -> f64 {
+        let total: u64 = image
+            .pixels()
+            .iter()
+            .map(|pixel| u64::from(pixel.r()) + u64::from(pixel.g()) + u64::from(pixel.b()))
+            .sum();
+        total as f64 / (image.pixels().len() * 3) as f64
+    }
 
-        let mut total_luma = 0u64;
-        let mut min_luma = u32::MAX;
-        let mut max_luma = 0u32;
-        let mut dust_specks = 0u32;
-        for pixel in grain.pixels() {
-            let luma = u32::from(pixel.r()) + u32::from(pixel.g()) + u32::from(pixel.b());
-            total_luma += u64::from(luma);
-            min_luma = min_luma.min(luma);
-            max_luma = max_luma.max(luma);
-            if pixel.r() > 90 || pixel.r() < 14 || (pixel.r() > pixel.b() + 8) {
-                dust_specks += 1;
+    fn pixel_has_no_warm_cast(pixel: &Color32) -> bool {
+        pixel.r() <= pixel.b()
+    }
+
+    #[test]
+    fn theme_palettes_use_blood_crimson_and_expected_surfaces() {
+        let dark = Palette::for_theme(ThemeMode::Dark);
+        assert_eq!(dark.theme, ThemeMode::Dark);
+        assert_eq!(dark.bg, Color32::from_rgb(0x20, 0x20, 0x24));
+        assert_eq!(dark.panel, Color32::from_rgb(0x14, 0x14, 0x17));
+        assert_eq!(dark.text, Color32::from_rgb(0xF4, 0xF4, 0xF5));
+        assert_eq!(dark.accent, Color32::from_rgb(0xE1, 0x1D, 0x48));
+        assert_eq!(dark.accent_hover, Color32::from_rgb(0xF4, 0x3F, 0x5E));
+        assert_eq!(dark.accent_dark, Color32::from_rgb(0x88, 0x13, 0x37));
+
+        let light = Palette::for_theme(ThemeMode::Light);
+        assert_eq!(light.theme, ThemeMode::Light);
+        assert_eq!(light.bg, Color32::from_rgb(0xF4, 0xF4, 0xF6));
+        assert_eq!(light.panel, Color32::from_rgb(0xFF, 0xFF, 0xFF));
+        assert_eq!(light.border, Color32::from_rgb(0xCB, 0xD5, 0xE1));
+        assert_eq!(light.text, Color32::from_rgb(0x09, 0x09, 0x0B));
+        assert_eq!(light.accent, Color32::from_rgb(0xE1, 0x1D, 0x48));
+        assert_eq!(light.accent_hover, Color32::from_rgb(0xF4, 0x3F, 0x5E));
+        assert_eq!(light.accent_dark, Color32::from_rgb(0x88, 0x13, 0x37));
+        assert_eq!(light.card_bracket, Color32::from_rgb(0xE1, 0x1D, 0x48));
+    }
+
+    #[test]
+    fn theme_toggle_icons_and_defaults() {
+        assert_eq!(ThemeMode::Dark.toggled(), ThemeMode::Light);
+        assert_eq!(ThemeMode::Light.toggled(), ThemeMode::Dark);
+        assert_eq!(ThemeMode::Dark.toggle_icon(), ThemeIcon::Sun);
+        assert_eq!(ThemeMode::Light.toggle_icon(), ThemeIcon::Moon);
+        assert_eq!(
+            ThemeMode::Dark.default_background(),
+            BackgroundStyle::DirtyGray
+        );
+        assert_eq!(
+            ThemeMode::Light.default_background(),
+            BackgroundStyle::DirtySnow
+        );
+    }
+
+    #[test]
+    fn background_styles_match_presets_and_overlays() {
+        assert_eq!(BackgroundStyle::ALL.len(), 4);
+        assert_eq!(
+            BackgroundStyle::DirtyGray.base_color(),
+            Color32::from_rgb(0x20, 0x20, 0x24)
+        );
+        assert_eq!(
+            BackgroundStyle::VoidDust.base_color(),
+            Color32::from_rgb(0x0B, 0x0B, 0x0D)
+        );
+        assert_eq!(
+            BackgroundStyle::DirtySnow.base_color(),
+            Color32::from_rgb(0xE4, 0xE4, 0xE7)
+        );
+        assert_eq!(
+            BackgroundStyle::MicroGrid.base_color(),
+            Color32::from_rgb(0x1A, 0x1A, 0x1E)
+        );
+        assert_eq!(
+            BackgroundStyle::DirtySnow.base_color_for(ThemeMode::Dark),
+            Color32::from_rgb(0xE4, 0xE4, 0xE7)
+        );
+        assert_eq!(
+            BackgroundStyle::DirtySnow.base_color_for(ThemeMode::Light),
+            LIGHT_CANVAS
+        );
+        assert_eq!(
+            BackgroundStyle::DirtyGray.base_color_for(ThemeMode::Light),
+            Color32::from_rgb(0x20, 0x20, 0x24)
+        );
+        for style in BackgroundStyle::ALL {
+            assert!(style.overlay_alpha() > 0);
+            assert_eq!(style.overlay_tint().a(), style.overlay_alpha());
+            assert!(!style.label().is_empty());
+            assert!(!style.texture_name().is_empty());
+            assert!(style.index() < BackgroundStyle::COUNT);
+        }
+        let indices: std::collections::HashSet<_> =
+            BackgroundStyle::ALL.iter().map(|s| s.index()).collect();
+        assert_eq!(indices.len(), 4);
+        let names: std::collections::HashSet<_> = BackgroundStyle::ALL
+            .iter()
+            .map(|s| s.texture_name())
+            .collect();
+        assert_eq!(names.len(), 4);
+    }
+
+    #[test]
+    fn canvas_luminance_distinguishes_light_and_dark_presets() {
+        assert!(color_image_luma(&generate_light_snow_texture()) > 0.8);
+        assert!(color_image_luma(&generate_background_texture(BackgroundStyle::DirtySnow)) > 0.7);
+        for style in [
+            BackgroundStyle::DirtyGray,
+            BackgroundStyle::VoidDust,
+            BackgroundStyle::MicroGrid,
+        ] {
+            assert!(
+                color_image_luma(&generate_background_texture(style)) < 0.25,
+                "{}",
+                style.label()
+            );
+        }
+        let dark_gray = color_image_luma(&generate_background_texture(BackgroundStyle::DirtyGray));
+        assert!(dark_gray < 0.25);
+    }
+
+    #[test]
+    fn header_switches_to_two_rows_on_narrow_layouts() {
+        assert!(!header_single_row(436.0));
+        assert!(!header_single_row(679.9));
+        assert!(header_single_row(680.0));
+        assert!(header_single_row(1080.0));
+    }
+
+    #[test]
+    fn procedural_backgrounds_are_deterministic_256px_tiles() {
+        let mut textures = Vec::new();
+        for style in BackgroundStyle::ALL {
+            let texture = generate_background_texture(style);
+            assert_eq!(texture.resolution(), [256, 256]);
+            assert_eq!(texture.pixels().len(), GRAIN_SIZE * GRAIN_SIZE);
+            assert_eq!(texture, generate_background_texture(style));
+            assert_ne!(texture, generate_light_snow_texture());
+            textures.push(texture);
+        }
+        for left in 0..textures.len() {
+            for right in (left + 1)..textures.len() {
+                assert_ne!(textures[left], textures[right]);
             }
         }
-        let average_luma = total_luma as f64 / (grain.pixels().len() * 3) as f64;
+        let light_snow = generate_light_snow_texture();
+        assert_eq!(light_snow, generate_light_snow_texture());
+    }
+
+    #[test]
+    fn dirty_gray_is_weathered_gray_with_subtle_white_dust() {
+        let grain = generate_background_texture(BackgroundStyle::DirtyGray);
+        let average_luma = mean_luma(&grain);
         assert!(
             (26.0..40.0).contains(&average_luma),
             "average luma {average_luma}"
         );
+
+        let mut min_luma = u32::MAX;
+        let mut max_luma = 0u32;
+        let mut dust_specks = 0u32;
+        for pixel in grain.pixels() {
+            assert!(
+                pixel_has_no_warm_cast(pixel),
+                "warm pixel {:?}",
+                (pixel.r(), pixel.g(), pixel.b())
+            );
+            let luma = u32::from(pixel.r()) + u32::from(pixel.g()) + u32::from(pixel.b());
+            min_luma = min_luma.min(luma);
+            max_luma = max_luma.max(luma);
+            if pixel.r() > 90 || pixel.r() < 14 {
+                dust_specks += 1;
+            }
+        }
         assert!(min_luma < 60 && max_luma > 150);
         assert!(dust_specks > 50);
 
@@ -2409,6 +3200,103 @@ mod tests {
         assert!(
             scan_mean + 4.0 < lit_mean,
             "scanline {scan_mean} vs lit {lit_mean}"
+        );
+    }
+
+    #[test]
+    fn void_dust_is_matte_black_with_sparse_fine_white_specks() {
+        let void = generate_background_texture(BackgroundStyle::VoidDust);
+        let average_luma = mean_luma(&void);
+        assert!(
+            (10.0..16.0).contains(&average_luma),
+            "average luma {average_luma}"
+        );
+
+        let total = void.pixels().len();
+        let mut near_base = 0usize;
+        let mut bright_specks = 0usize;
+        let mut max_luma = 0u32;
+        for pixel in void.pixels() {
+            assert!(pixel_has_no_warm_cast(pixel));
+            let luma = u32::from(pixel.r()) + u32::from(pixel.g()) + u32::from(pixel.b());
+            max_luma = max_luma.max(luma);
+            if pixel.r() <= 20 && pixel.g() <= 20 && pixel.b() <= 24 {
+                near_base += 1;
+            }
+            if pixel.r() >= 140 {
+                bright_specks += 1;
+            }
+        }
+        assert!(near_base as f64 / (total as f64) > 0.985);
+        assert!(
+            (60..220).contains(&bright_specks),
+            "bright specks {bright_specks}"
+        );
+        assert!(bright_specks as f64 / (total as f64) <= 0.004);
+        assert!(max_luma > 600);
+    }
+
+    #[test]
+    fn dirty_snow_and_light_canvas_are_off_white_with_subtle_dark_grit() {
+        let snow = generate_background_texture(BackgroundStyle::DirtySnow);
+        let light_snow = generate_light_snow_texture();
+        let snow_luma = mean_luma(&snow);
+        let light_luma = mean_luma(&light_snow);
+        assert!(
+            (222.0..232.0).contains(&snow_luma),
+            "dirty snow luma {snow_luma}"
+        );
+        assert!(
+            (238.0..248.0).contains(&light_luma),
+            "light snow luma {light_luma}"
+        );
+
+        for image in [&snow, &light_snow] {
+            let total = image.pixels().len();
+            let mut dark_grit = 0usize;
+            let mut bright = 0usize;
+            let mut min_luma = u32::MAX;
+            for pixel in image.pixels() {
+                assert!(pixel_has_no_warm_cast(pixel));
+                let luma = u32::from(pixel.r()) + u32::from(pixel.g()) + u32::from(pixel.b());
+                min_luma = min_luma.min(luma);
+                if pixel.r() < 180 {
+                    dark_grit += 1;
+                }
+                if pixel.r() >= 200 {
+                    bright += 1;
+                }
+            }
+            assert!(min_luma < 360);
+            assert!((80..1600).contains(&dark_grit), "dark grit {dark_grit}");
+            assert!(dark_grit as f64 / (total as f64) < 0.05);
+            assert!(bright as f64 / (total as f64) > 0.95);
+        }
+    }
+
+    #[test]
+    fn micro_grid_has_base_tone_and_faint_dot_matrix() {
+        let grid = generate_background_texture(BackgroundStyle::MicroGrid);
+        let average_luma = mean_luma(&grid);
+        assert!(
+            (25.0..31.0).contains(&average_luma),
+            "micro grid luma {average_luma}"
+        );
+
+        let mut dot_total = 0u64;
+        let mut dot_count = 0u64;
+        for y in (8..GRAIN_SIZE).step_by(16) {
+            for x in (8..GRAIN_SIZE).step_by(16) {
+                let pixel = grid.pixels()[y * GRAIN_SIZE + x];
+                assert!(pixel_has_no_warm_cast(&pixel));
+                dot_total += u64::from(pixel.r()) + u64::from(pixel.g()) + u64::from(pixel.b());
+                dot_count += 1;
+            }
+        }
+        let dot_mean = dot_total as f64 / (dot_count * 3) as f64;
+        assert!(
+            dot_mean > average_luma + 20.0,
+            "dot mean {dot_mean} vs background {average_luma}"
         );
     }
 
