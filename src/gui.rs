@@ -13,6 +13,7 @@ use eframe::egui::{
 
 use crate::cli;
 use crate::compress::{self, CompressOptions, ProgressSink};
+use crate::encoder::{VideoEncoder, select_encoder};
 use crate::probe;
 
 const TWO_COLUMN_MIN_WIDTH: f32 = 720.0;
@@ -26,8 +27,18 @@ const STATUS_BAR_HEIGHT: f32 = 28.0;
 const MAX_CONTAINER_WIDTH: f32 = 1080.0;
 const MAX_CONTAINER_HEIGHT: f32 = 660.0;
 
-fn background_overlay() -> Color32 {
-    Color32::from_rgba_unmultiplied(18, 18, 22, 185)
+const DEFAULT_BACKGROUND_OPACITY: u8 = 30;
+
+fn background_alpha(opacity_percent: u8) -> u8 {
+    ((u16::from(opacity_percent.min(100)) * 255 + 50) / 100) as u8
+}
+
+fn background_image_tint(opacity_percent: u8) -> Color32 {
+    Color32::from_rgba_unmultiplied(255, 255, 255, background_alpha(opacity_percent))
+}
+
+fn grain_over_background_tint() -> Color32 {
+    Color32::from_rgba_unmultiplied(255, 255, 255, 160)
 }
 
 // VVise industrial palette: weathered dirty gray, recessed charcoal panels,
@@ -206,6 +217,7 @@ enum WorkerMessage {
 struct VviseApp {
     grain: egui::TextureHandle,
     background_image: Option<egui::TextureHandle>,
+    background_opacity: u8,
     input_path: Option<PathBuf>,
     source: Option<SourceMedia>,
     output_file_name: String,
@@ -215,6 +227,8 @@ struct VviseApp {
     crf: u8,
     resolution_percent: u8,
     use_gpu: bool,
+    gpu_detected: bool,
+    gpu_encoder: Option<VideoEncoder>,
     job: JobState,
     rx: Option<Receiver<WorkerMessage>>,
     displayed_progress: f32,
@@ -336,6 +350,7 @@ impl VviseApp {
         Self {
             grain,
             background_image: None,
+            background_opacity: DEFAULT_BACKGROUND_OPACITY,
             input_path: None,
             source: None,
             output_file_name: String::new(),
@@ -345,6 +360,8 @@ impl VviseApp {
             crf: cli::DEFAULT_CRF,
             resolution_percent: 100,
             use_gpu: false,
+            gpu_detected: false,
+            gpu_encoder: None,
             job: JobState::Idle,
             rx: None,
             displayed_progress: 0.0,
@@ -558,9 +575,20 @@ impl VviseApp {
         ui.spacing_mut().item_spacing.y = 0.0;
         let mut pick_background = false;
         let mut reset_background = false;
+        let has_background = self.background_image.is_some();
+        let mut opacity = self.background_opacity;
         let available_width = ui.available_width();
-        let wide = available_width >= 700.0;
-        let show_version = available_width >= 540.0;
+        let wide = available_width >= 800.0;
+        let show_version = available_width >= 640.0;
+        let opacity_slider_width = if available_width >= 900.0 {
+            120.0
+        } else if available_width >= 720.0 {
+            110.0
+        } else if available_width >= 540.0 {
+            100.0
+        } else {
+            46.0
+        };
         ui.horizontal(|ui| {
             let (mark_rect, _) = ui.allocate_exact_size(vec2(6.0, 36.0), egui::Sense::hover());
             let painter = ui.painter();
@@ -580,18 +608,18 @@ impl VviseApp {
                 ui.label(mono("H.264 Video Compression", 11.0, MUTED));
             }
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
                 if show_version {
                     ui.label(mono(format!("v{}", env!("CARGO_PKG_VERSION")), 10.0, MUTED));
-                    ui.add_space(4.0);
                 }
-                if self.background_image.is_some() {
-                    if header_button(ui, "Reset", 64.0).clicked() {
-                        reset_background = true;
-                    }
-                    ui.add_space(4.0);
+                if has_background && header_button(ui, "Reset", 56.0).clicked() {
+                    reset_background = true;
                 }
-                if header_button(ui, "Background Image...", 150.0).clicked() {
+                if header_button(ui, "Background Image...", 140.0).clicked() {
                     pick_background = true;
+                }
+                if has_background {
+                    compact_opacity_slider(ui, &mut opacity, opacity_slider_width);
                 }
             });
         });
@@ -607,8 +635,12 @@ impl VviseApp {
         );
         ui.add_space(10.0);
 
+        if has_background {
+            self.background_opacity = opacity;
+        }
         if reset_background {
             self.background_image = None;
+            self.background_opacity = DEFAULT_BACKGROUND_OPACITY;
         }
         if pick_background {
             self.pick_background_image(ctx);
@@ -1037,7 +1069,12 @@ impl VviseApp {
                                 .min_size(vec2(field_width, 36.0)),
                         );
                     });
-                    ui.label(mono("Two-pass H.264 with strict size check.", 10.0, MUTED));
+                    let note = if self.use_gpu && self.gpu_encoder.is_some() {
+                        "Single-pass GPU bitrate target with strict size check."
+                    } else {
+                        "Two-pass H.264 with strict size check."
+                    };
+                    ui.label(mono(note, 10.0, MUTED));
                 }
                 InputMode::Quality => {
                     ui.horizontal(|ui| {
@@ -1069,16 +1106,42 @@ impl VviseApp {
                 ui.allocate_exact_size(vec2(ui.available_width(), 1.0), egui::Sense::hover());
             ui.painter()
                 .rect_filled(rule_rect, CornerRadius::ZERO, BORDER_SOFT);
-            ui.add_enabled(
-                !working,
-                egui::Checkbox::new(&mut self.use_gpu, mono("Use GPU acceleration", 12.0, TEXT)),
-            );
-            if self.use_gpu {
-                let note = match self.mode {
-                    InputMode::TargetSize => {
-                        "Size mode always uses two-pass libx264, even with GPU enabled."
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let response = ui.add_enabled(
+                    !working,
+                    egui::Checkbox::new(
+                        &mut self.use_gpu,
+                        mono("Use GPU acceleration", 12.0, TEXT),
+                    ),
+                );
+                if response.changed() && self.use_gpu && !self.gpu_detected {
+                    let encoder = select_encoder(true);
+                    self.gpu_encoder = encoder.is_hardware().then_some(encoder);
+                    self.gpu_detected = true;
+                }
+                if self.use_gpu {
+                    match self.gpu_encoder {
+                        Some(encoder) => {
+                            ui.label(mono(
+                                format!("// {}", encoder.ffmpeg_name()),
+                                10.0,
+                                ACCENT_HOT,
+                            ));
+                        }
+                        None => {
+                            ui.label(mono("// none found, using libx264", 10.0, MUTED));
+                        }
                     }
-                    InputMode::Quality => {
+                }
+            });
+            if self.use_gpu {
+                let note = match (self.mode, self.gpu_encoder) {
+                    (_, None) => "No hardware H.264 encoder is available; using libx264.",
+                    (InputMode::TargetSize, Some(_)) => {
+                        "Single-pass GPU bitrate target with strict size check."
+                    }
+                    (InputMode::Quality, Some(_)) => {
                         "Probes NVENC, AMF, or QSV, then falls back to libx264 if needed."
                     }
                 };
@@ -1519,6 +1582,25 @@ fn header_button(ui: &mut egui::Ui, label: &str, min_width: f32) -> egui::Respon
     .inner
 }
 
+fn compact_opacity_slider(ui: &mut egui::Ui, value: &mut u8, slider_width: f32) {
+    let group_width = slider_width + 78.0;
+    ui.allocate_ui_with_layout(
+        vec2(group_width, 26.0),
+        egui::Layout::left_to_right(Align::Center),
+        |ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            ui.spacing_mut().slider_width = slider_width;
+            ui.label(mono("Opacity", 9.5, MUTED));
+            ui.add(
+                egui::Slider::new(value, 0..=100)
+                    .show_value(false)
+                    .trailing_fill(true),
+            );
+            ui.label(mono(format!("{}%", *value), 9.5, MUTED));
+        },
+    );
+}
+
 fn mode_button(
     ui: &mut egui::Ui,
     label: &str,
@@ -1893,42 +1975,62 @@ impl VviseApp {
     }
 }
 
+fn paint_vignette(painter: &egui::Painter, rect: Rect) {
+    let center = rect.center();
+    let corner = Color32::from_rgba_unmultiplied(0, 0, 0, 64);
+    let edge = Color32::from_rgba_unmultiplied(0, 0, 0, 30);
+    let clear = Color32::from_rgba_unmultiplied(0, 0, 0, 0);
+
+    let xs = [rect.left(), center.x, rect.right()];
+    let ys = [rect.top(), center.y, rect.bottom()];
+    let colors = [
+        [corner, edge, corner],
+        [edge, clear, edge],
+        [corner, edge, corner],
+    ];
+
+    let mut mesh = egui::Mesh::default();
+    for (row, y) in ys.into_iter().enumerate() {
+        for (col, x) in xs.into_iter().enumerate() {
+            mesh.colored_vertex(pos2(x, y), colors[row][col]);
+        }
+    }
+    for triangle in [
+        [0, 1, 4],
+        [1, 2, 4],
+        [2, 5, 4],
+        [5, 8, 4],
+        [8, 7, 4],
+        [7, 6, 4],
+        [6, 3, 4],
+        [3, 0, 4],
+    ] {
+        mesh.add_triangle(triangle[0], triangle[1], triangle[2]);
+    }
+    painter.add(mesh);
+}
+
 fn paint_background(
     painter: &egui::Painter,
     rect: Rect,
     grain: &egui::TextureHandle,
-    background: Option<&egui::TextureHandle>,
+    background: Option<(&egui::TextureHandle, u8)>,
 ) {
     painter.rect_filled(rect, CornerRadius::ZERO, BG);
     let grain_uv = Rect::from_min_size(Pos2::ZERO, rect.size() / GRAIN_TILE);
-    if let Some(background) = background {
+    if let Some((background, opacity_percent)) = background {
         let uv = aspect_fill_uv(background.resolution_vec2(), rect.size());
-        painter.image(background.id(), rect, uv, Color32::WHITE);
-        painter.rect_filled(rect, CornerRadius::ZERO, background_overlay());
         painter.image(
-            grain.id(),
+            background.id(),
             rect,
-            grain_uv,
-            Color32::from_rgba_unmultiplied(255, 255, 255, 30),
+            uv,
+            background_image_tint(opacity_percent),
         );
+        painter.image(grain.id(), rect, grain_uv, grain_over_background_tint());
     } else {
         painter.image(grain.id(), rect, grain_uv, Color32::WHITE);
     }
-    let band = 14.0;
-    let edge = Color32::from_rgba_unmultiplied(0, 0, 0, 26);
-    painter.rect_filled(
-        Rect::from_min_size(rect.min, vec2(rect.width(), band)),
-        CornerRadius::ZERO,
-        edge,
-    );
-    painter.rect_filled(
-        Rect::from_min_size(
-            pos2(rect.left(), rect.bottom() - band),
-            vec2(rect.width(), band),
-        ),
-        CornerRadius::ZERO,
-        edge,
-    );
+    paint_vignette(painter, rect);
 }
 
 impl eframe::App for VviseApp {
@@ -1970,7 +2072,9 @@ impl eframe::App for VviseApp {
                     ui.painter(),
                     full,
                     &self.grain,
-                    self.background_image.as_ref(),
+                    self.background_image
+                        .as_ref()
+                        .map(|image| (image, self.background_opacity)),
                 );
                 let container = container_rect(full);
                 let status_rect = Rect::from_min_size(
@@ -2053,6 +2157,11 @@ fn run_job(
         String::new()
     };
     let method = match summary.target_video_bps {
+        Some(video_bps) if summary.encoder.is_hardware() => format!(
+            "{} single-pass, {} kbps target{scale_note}",
+            summary.encoder.ffmpeg_name(),
+            video_bps / 1000
+        ),
         Some(video_bps) => format!(
             "libx264 two-pass, {} kbps target{scale_note}",
             video_bps / 1000
@@ -2193,6 +2302,15 @@ mod tests {
         assert_eq!(right, 454.0);
         assert!((left / (left + right) - LEFT_COLUMN_FRACTION).abs() < 0.002);
         assert_eq!(column_widths(0.0), (0.0, 0.0));
+    }
+
+    #[test]
+    fn background_opacity_maps_to_alpha() {
+        assert_eq!(DEFAULT_BACKGROUND_OPACITY, 30);
+        assert_eq!(background_alpha(0), 0);
+        assert_eq!(background_alpha(30), 77);
+        assert_eq!(background_alpha(100), 255);
+        assert_eq!(background_alpha(150), 255);
     }
 
     #[test]

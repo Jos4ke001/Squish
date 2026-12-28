@@ -21,7 +21,7 @@ pub const DEFAULT_SCALE_PERCENT: u8 = 100;
     name = "vvise",
     version,
     about = "Shrink videos with H.264 compression",
-    long_about = "Shrink videos with H.264 compression while showing a live progress bar. Use --max-size for a strict output size limit with two-pass encoding, --scale to reduce resolution, or --gpu to prefer hardware encoding."
+    long_about = "Shrink videos with H.264 compression while showing a live progress bar. Use --max-size for a strict output size limit with size-targeted encoding, --scale to reduce resolution, or --gpu to prefer hardware decoding and encoding."
 )]
 pub struct Cli {
     /// Input video file
@@ -42,7 +42,7 @@ pub struct Cli {
     )]
     pub crf: u8,
 
-    /// Maximum output size (e.g. 20MB, 1.5GB, 500MiB); omit the value for 20MB. Enables two-pass encoding
+    /// Maximum output size (e.g. 20MB, 1.5GB, 500MiB); omit the value for 20MB. Enables size-targeted encoding
     #[arg(
         long,
         value_name = "SIZE",

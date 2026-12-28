@@ -37,6 +37,42 @@ impl VideoEncoder {
         !matches!(self, VideoEncoder::X264)
     }
 
+    /// Single-pass constrained-bitrate encoder arguments for size-targeted mode.
+    ///
+    /// Hardware encoders support rate control (`-b:v`, `-maxrate`, `-bufsize`)
+    /// in a single pass, so they can be used with the size-check retry loop
+    /// instead of falling back to CPU libx264 two-pass.
+    pub fn constrained_bitrate_args(self, video_bps: u64) -> Vec<String> {
+        let bitrate = video_bps.to_string();
+        let maxrate = video_bps.to_string();
+        let bufsize = video_bps.saturating_mul(2).to_string();
+        let (codec, pix_fmt) = match self {
+            VideoEncoder::X264 => (vec!["-c:v", "libx264", "-preset", "medium"], "yuv420p"),
+            VideoEncoder::Nvenc => (
+                vec!["-c:v", "h264_nvenc", "-preset", "medium", "-rc", "vbr"],
+                "yuv420p",
+            ),
+            VideoEncoder::Amf => (
+                vec!["-c:v", "h264_amf", "-quality", "quality", "-rc", "vbr_peak"],
+                "yuv420p",
+            ),
+            VideoEncoder::Qsv => (vec!["-c:v", "h264_qsv", "-preset", "medium"], "nv12"),
+        };
+
+        let mut args: Vec<String> = codec.into_iter().map(String::from).collect();
+        args.extend([
+            "-b:v".to_string(),
+            bitrate,
+            "-maxrate".to_string(),
+            maxrate,
+            "-bufsize".to_string(),
+            bufsize,
+            "-pix_fmt".to_string(),
+            pix_fmt.to_string(),
+        ]);
+        args
+    }
+
     /// Video encoder arguments for constant-quality (CRF-style) mode.
     ///
     /// Each hardware encoder exposes its own quality control:
@@ -204,5 +240,40 @@ mod tests {
         assert!(qsv.contains("-c:v h264_qsv"));
         assert!(qsv.contains("-global_quality 21"));
         assert!(qsv.contains("-pix_fmt nv12"));
+    }
+
+    #[test]
+    fn constrained_bitrate_args_use_single_pass_rate_control() {
+        let nvenc = VideoEncoder::Nvenc
+            .constrained_bitrate_args(1_392_000)
+            .join(" ");
+        assert!(nvenc.contains("-c:v h264_nvenc"));
+        assert!(nvenc.contains("-rc vbr"));
+        assert!(nvenc.contains("-b:v 1392000"));
+        assert!(nvenc.contains("-maxrate 1392000"));
+        assert!(nvenc.contains("-bufsize 2784000"));
+        assert!(nvenc.contains("-pix_fmt yuv420p"));
+        assert!(!nvenc.contains("-pass"));
+
+        let amf = VideoEncoder::Amf
+            .constrained_bitrate_args(1_392_000)
+            .join(" ");
+        assert!(amf.contains("-c:v h264_amf"));
+        assert!(amf.contains("-rc vbr_peak"));
+        assert!(amf.contains("-b:v 1392000"));
+        assert!(amf.contains("-maxrate 1392000"));
+        assert!(amf.contains("-bufsize 2784000"));
+        assert!(amf.contains("-pix_fmt yuv420p"));
+        assert!(!amf.contains("-pass"));
+
+        let qsv = VideoEncoder::Qsv
+            .constrained_bitrate_args(1_392_000)
+            .join(" ");
+        assert!(qsv.contains("-c:v h264_qsv"));
+        assert!(qsv.contains("-b:v 1392000"));
+        assert!(qsv.contains("-maxrate 1392000"));
+        assert!(qsv.contains("-bufsize 2784000"));
+        assert!(qsv.contains("-pix_fmt nv12"));
+        assert!(!qsv.contains("-pass"));
     }
 }

@@ -97,9 +97,9 @@ pub struct CompressionSummary {
     /// Encoder used for the final output.
     pub encoder: VideoEncoder,
     pub output_bytes: u64,
-    /// Video bitrate used for a size-targeted two-pass encode.
+    /// Video bitrate used for a size-targeted encode.
     pub target_video_bps: Option<u64>,
-    /// Number of two-pass attempts needed to fit the size limit (1 when not size-targeted).
+    /// Number of size-targeting attempts needed to fit the limit (1 when not size-targeted).
     pub attempts: u32,
 }
 
@@ -152,15 +152,18 @@ pub fn calculate_bitrate_target(max_size_bytes: u64, duration_secs: f64) -> Resu
 
 /// Compress `options.input` to `options.output`.
 ///
-/// With `max_size`, libx264 runs a two-pass encode at a bitrate derived from the
-/// probed duration. The output is checked afterwards and retried with a lower
-/// video bitrate if container overhead or bitrate variance pushed it over the limit.
+/// With `max_size`, a hardware GPU encoder (when selected) runs a single-pass
+/// constrained-bitrate encode at a target derived from the probed duration;
+/// otherwise libx264 runs a two-pass encode. The output is checked afterwards
+/// and retried with a lower video bitrate if container overhead or bitrate
+/// variance pushed it over the limit.
 /// Without `max_size`, a single CRF pass is used, optionally with a GPU encoder.
 pub fn compress_video(options: &CompressOptions<'_>) -> Result<CompressionSummary> {
     validate_paths(options.input, options.output, options.force)?;
 
+    let encoder = select_encoder(options.gpu);
     let pass_ms = options.info.duration_millis();
-    let two_pass = options.max_size.is_some();
+    let two_pass = options.max_size.is_some() && !encoder.is_hardware();
     let total_ms = if two_pass {
         pass_ms.saturating_mul(2)
     } else {
@@ -171,7 +174,7 @@ pub fn compress_video(options: &CompressOptions<'_>) -> Result<CompressionSummar
     bar.set_style(progress_style());
     bar.enable_steady_tick(Duration::from_millis(100));
 
-    let result = compress_video_with_sink(options, &bar);
+    let result = compress_video_with_sink(options, encoder, &bar);
 
     match result {
         Ok(summary) => {
@@ -191,33 +194,37 @@ pub fn compress_video_with_progress(
     options: &CompressOptions<'_>,
     progress: &dyn ProgressSink,
 ) -> Result<CompressionSummary> {
-    compress_video_with_sink(options, progress)
+    let encoder = select_encoder(options.gpu);
+    compress_video_with_sink(options, encoder, progress)
 }
 
 fn compress_video_with_sink(
     options: &CompressOptions<'_>,
+    encoder: VideoEncoder,
     sink: &dyn ProgressSink,
 ) -> Result<CompressionSummary> {
     validate_scale(options.scale_percent)?;
     validate_paths(options.input, options.output, options.force)?;
 
     let pass_ms = options.info.duration_millis();
-    let two_pass = options.max_size.is_some();
+    let two_pass = options.max_size.is_some() && !encoder.is_hardware();
     let total_ms = if two_pass {
         pass_ms.saturating_mul(2)
     } else {
         pass_ms
     };
     sink.begin(total_ms);
-    if two_pass {
-        sink.set_message("preparing two-pass encode");
-    } else {
-        sink.set_message(&format!("H.264 CRF {}", options.crf));
+    match (options.max_size, encoder.is_hardware()) {
+        (Some(_), true) => {
+            sink.set_message(&format!("{} · bitrate target", encoder.ffmpeg_name()));
+        }
+        (Some(_), false) => sink.set_message("preparing two-pass encode"),
+        (None, _) => sink.set_message(&format!("H.264 CRF {}", options.crf)),
     }
 
     match options.max_size {
-        Some(max_size) => compress_to_size(options, max_size, pass_ms, sink),
-        None => compress_with_crf(options, pass_ms, sink),
+        Some(max_size) => compress_to_size(options, max_size, pass_ms, sink, encoder),
+        None => compress_with_crf(options, pass_ms, sink, encoder),
     }
 }
 
@@ -226,8 +233,8 @@ fn compress_with_crf(
     options: &CompressOptions<'_>,
     pass_ms: u64,
     sink: &dyn ProgressSink,
+    encoder: VideoEncoder,
 ) -> Result<CompressionSummary> {
-    let encoder = select_encoder(options.gpu);
     if options.gpu && !encoder.is_hardware() {
         eprintln!("note: no supported GPU H.264 encoder is available; falling back to libx264");
     }
@@ -240,6 +247,7 @@ fn compress_with_crf(
         options.force,
         encoder,
         options.scale_percent,
+        options.gpu,
     );
 
     if let Err(error) = run_ffmpeg_pass(&args, sink, 0, pass_ms) {
@@ -266,8 +274,112 @@ fn compress_with_crf(
     })
 }
 
-/// Two-pass libx264 bitrate encode that verifies the output against `max_size`.
+/// Size-targeted encode that verifies the output against `max_size` and retries
+/// with a lower video bitrate when needed.
 fn compress_to_size(
+    options: &CompressOptions<'_>,
+    max_size: u64,
+    pass_ms: u64,
+    sink: &dyn ProgressSink,
+    encoder: VideoEncoder,
+) -> Result<CompressionSummary> {
+    if encoder.is_hardware() {
+        compress_to_size_hardware(options, max_size, pass_ms, sink, encoder)
+    } else {
+        compress_to_size_two_pass(options, max_size, pass_ms, sink)
+    }
+}
+
+/// Single-pass constrained-bitrate hardware encode for size-targeted mode.
+fn compress_to_size_hardware(
+    options: &CompressOptions<'_>,
+    max_size: u64,
+    pass_ms: u64,
+    sink: &dyn ProgressSink,
+    encoder: VideoEncoder,
+) -> Result<CompressionSummary> {
+    let mut target = calculate_bitrate_target(max_size, options.info.duration)?;
+
+    for attempt in 0..MAX_SIZE_ATTEMPTS {
+        let attempt_note = if attempt == 0 {
+            String::new()
+        } else {
+            format!(" · retry {}", attempt)
+        };
+        sink.set_position(0);
+        sink.set_message(&format!(
+            "{} · {} kbps{attempt_note}",
+            encoder.ffmpeg_name(),
+            target.video_bps / 1000
+        ));
+        let args = build_hardware_bitrate_args(
+            options.input,
+            options.output,
+            encoder,
+            target.video_bps,
+            options.force || attempt > 0,
+            options.scale_percent,
+        );
+        if let Err(error) = run_ffmpeg_pass(&args, sink, 0, pass_ms) {
+            let _ = fs::remove_file(options.output);
+            return Err(error)
+                .with_context(|| format!("{} encode failed{attempt_note}", encoder.ffmpeg_name()));
+        }
+
+        let actual_size = fs::metadata(options.output)
+            .with_context(|| {
+                format!(
+                    "failed to read output metadata for {}",
+                    options.output.display()
+                )
+            })?
+            .len();
+
+        if actual_size <= max_size {
+            return Ok(CompressionSummary {
+                encoder,
+                output_bytes: actual_size,
+                target_video_bps: Some(target.video_bps),
+                attempts: attempt + 1,
+            });
+        }
+
+        // Never leave an oversized file behind.
+        let _ = fs::remove_file(options.output);
+
+        let attempts_used = attempt + 1;
+        if attempts_used >= MAX_SIZE_ATTEMPTS {
+            bail!(
+                "could not fit the output under {max_size} bytes after {attempts_used} attempts (last output was {actual_size} bytes)"
+            );
+        }
+
+        let next_bps = reduce_video_bitrate(
+            target.video_bps,
+            actual_size,
+            max_size,
+            options.info.duration,
+        );
+        if next_bps < MIN_VIDEO_BITRATE_BPS {
+            bail!(
+                "could not fit the output under {max_size} bytes: output was {actual_size} bytes even at the minimum video bitrate"
+            );
+        }
+
+        eprintln!(
+            "note: output was {actual_size} bytes, over the {max_size}-byte limit; retrying the {} encode at {} kbps video",
+            encoder.ffmpeg_name(),
+            next_bps / 1000
+        );
+        target.video_bps = next_bps;
+        target.total_bps = next_bps.saturating_add(target.audio_bps);
+    }
+
+    bail!("could not fit the output under {max_size} bytes after {MAX_SIZE_ATTEMPTS} attempts")
+}
+
+/// Two-pass libx264 bitrate encode that verifies the output against `max_size`.
+fn compress_to_size_two_pass(
     options: &CompressOptions<'_>,
     max_size: u64,
     pass_ms: u64,
@@ -275,7 +387,7 @@ fn compress_to_size(
 ) -> Result<CompressionSummary> {
     if options.gpu {
         eprintln!(
-            "note: --max-size uses two-pass libx264 because GPU H.264 encoders do not support FFmpeg two-pass encoding"
+            "note: no supported GPU H.264 encoder is available; falling back to two-pass libx264"
         );
     }
 
@@ -303,6 +415,7 @@ fn compress_to_size(
             &passlogfile,
             false,
             options.scale_percent,
+            options.gpu,
         );
         run_ffmpeg_pass(&pass1_args, sink, 0, pass_ms)
             .with_context(|| format!("ffmpeg pass 1 failed{attempt_note}"))?;
@@ -319,6 +432,7 @@ fn compress_to_size(
             &passlogfile,
             options.force || attempt > 0,
             options.scale_percent,
+            options.gpu,
         );
         if let Err(error) = run_ffmpeg_pass(&pass2_args, sink, pass_ms, pass_ms) {
             // Pass 2 writes directly to the output path. Never leave a partial or
@@ -577,8 +691,8 @@ fn push_args(args: &mut Vec<OsString>, values: &[&str]) {
     args.extend(values.iter().map(|value| OsString::from(*value)));
 }
 
-fn ffmpeg_header(overwrite: bool) -> Vec<OsString> {
-    [
+fn ffmpeg_header(overwrite: bool, gpu: bool) -> Vec<OsString> {
+    let mut args: Vec<OsString> = [
         "-hide_banner",
         "-loglevel",
         "error",
@@ -587,11 +701,15 @@ fn ffmpeg_header(overwrite: bool) -> Vec<OsString> {
         "-progress",
         "pipe:1",
         "-nostats",
-        "-i",
     ]
     .into_iter()
     .map(OsString::from)
-    .collect()
+    .collect();
+    if gpu {
+        push_args(&mut args, &["-hwaccel", "auto"]);
+    }
+    args.push(OsString::from("-i"));
+    args
 }
 
 /// Original libx264 CRF command builder retained for the existing unit tests.
@@ -604,6 +722,7 @@ fn build_ffmpeg_args(input: &Path, output: &Path, crf: u8, overwrite: bool) -> V
         overwrite,
         VideoEncoder::X264,
         MAX_SCALE_PERCENT,
+        false,
     )
 }
 
@@ -615,8 +734,9 @@ fn build_crf_args(
     overwrite: bool,
     encoder: VideoEncoder,
     scale_percent: u8,
+    gpu: bool,
 ) -> Vec<OsString> {
-    let mut args = ffmpeg_header(overwrite);
+    let mut args = ffmpeg_header(overwrite, gpu);
     args.push(input.as_os_str().to_os_string());
     args.extend(encoder.crf_args(crf).into_iter().map(OsString::from));
     let video_filter = scale_filter(scale_percent);
@@ -640,8 +760,47 @@ fn build_crf_args(
     args
 }
 
+/// Build a single-pass constrained-bitrate encode command for a hardware encoder.
+fn build_hardware_bitrate_args(
+    input: &Path,
+    output: &Path,
+    encoder: VideoEncoder,
+    video_bps: u64,
+    overwrite: bool,
+    scale_percent: u8,
+) -> Vec<OsString> {
+    let mut args = ffmpeg_header(overwrite, true);
+    args.push(input.as_os_str().to_os_string());
+    args.extend(
+        encoder
+            .constrained_bitrate_args(video_bps)
+            .into_iter()
+            .map(OsString::from),
+    );
+    let video_filter = scale_filter(scale_percent);
+    push_args(
+        &mut args,
+        &[
+            "-vf",
+            video_filter.as_str(),
+            "-c:a",
+            "aac",
+            "-b:a",
+            AUDIO_BITRATE_ARG,
+        ],
+    );
+
+    if is_mp4_family(output) {
+        push_args(&mut args, &["-movflags", "+faststart"]);
+    }
+
+    args.push(output.as_os_str().to_os_string());
+    args
+}
+
 /// Build pass 1 (video-only to the null muxer) or pass 2 (final muxed output) of a
 /// libx264 bitrate-targeted encode.
+#[allow(clippy::too_many_arguments)]
 fn build_two_pass_args(
     input: &Path,
     output: Option<&Path>,
@@ -650,11 +809,12 @@ fn build_two_pass_args(
     passlogfile: &Path,
     overwrite: bool,
     scale_percent: u8,
+    gpu: bool,
 ) -> Vec<OsString> {
     debug_assert!(pass == 1 || pass == 2);
 
     let video_filter = scale_filter(scale_percent);
-    let mut args = ffmpeg_header(overwrite);
+    let mut args = ffmpeg_header(overwrite, gpu);
     args.push(input.as_os_str().to_os_string());
 
     let video_bps_arg = video_bps.to_string();
@@ -906,15 +1066,18 @@ mod tests {
 
     #[test]
     fn builds_gpu_crf_arguments() {
-        let nvenc = strings(build_crf_args(
+        let nvenc_args = strings(build_crf_args(
             Path::new("input.mp4"),
             Path::new("output.mp4"),
             21,
             false,
             VideoEncoder::Nvenc,
             MAX_SCALE_PERCENT,
-        ))
-        .join(" ");
+            true,
+        ));
+        let nvenc = nvenc_args.join(" ");
+        assert!(nvenc.contains("-hwaccel auto"));
+        assert!(nvenc.find("-hwaccel auto").unwrap() < nvenc.find("-i input.mp4").unwrap());
         assert!(nvenc.contains("-c:v h264_nvenc"));
         assert!(nvenc.contains("-rc vbr"));
         assert!(nvenc.contains("-cq 21"));
@@ -930,11 +1093,59 @@ mod tests {
             false,
             VideoEncoder::Qsv,
             MAX_SCALE_PERCENT,
+            true,
         ))
         .join(" ");
         assert!(qsv.contains("-c:v h264_qsv"));
         assert!(qsv.contains("-global_quality 21"));
         assert!(qsv.contains("-pix_fmt nv12"));
+
+        let cpu = strings(build_crf_args(
+            Path::new("input.mp4"),
+            Path::new("output.mp4"),
+            21,
+            false,
+            VideoEncoder::X264,
+            MAX_SCALE_PERCENT,
+            false,
+        ))
+        .join(" ");
+        assert!(!cpu.contains("-hwaccel"));
+    }
+
+    #[test]
+    fn builds_hardware_single_pass_bitrate_arguments() {
+        for (encoder, codec, rate_control) in [
+            (VideoEncoder::Nvenc, "h264_nvenc", "-rc vbr"),
+            (VideoEncoder::Amf, "h264_amf", "-rc vbr_peak"),
+            (VideoEncoder::Qsv, "h264_qsv", "-preset medium"),
+        ] {
+            let args = strings(build_hardware_bitrate_args(
+                Path::new("input clip.mp4"),
+                Path::new("output.mp4"),
+                encoder,
+                1_392_000,
+                false,
+                50,
+            ));
+            let joined = args.join(" ");
+            assert!(joined.contains("-hwaccel auto"));
+            assert!(
+                joined.find("-hwaccel auto").unwrap() < joined.find("-i input clip.mp4").unwrap()
+            );
+            assert!(joined.contains(&format!("-c:v {codec}")));
+            assert!(joined.contains(rate_control));
+            assert!(joined.contains("-b:v 1392000"));
+            assert!(joined.contains("-maxrate 1392000"));
+            assert!(joined.contains("-bufsize 2784000"));
+            assert!(joined.contains("-vf scale=trunc(iw*50/100/2)*2:trunc(ih*50/100/2)*2"));
+            assert!(joined.contains("-c:a aac"));
+            assert!(joined.contains("-b:a 128k"));
+            assert!(joined.contains("-movflags +faststart"));
+            assert!(!joined.contains("-pass"));
+            assert_eq!(args.first().map(String::as_str), Some("-hide_banner"));
+            assert_eq!(args.last().map(String::as_str), Some("output.mp4"));
+        }
     }
 
     #[test]
@@ -948,6 +1159,7 @@ mod tests {
             log,
             false,
             MAX_SCALE_PERCENT,
+            false,
         ));
         let joined1 = pass1.join(" ");
         assert!(joined1.contains("-progress pipe:1"));
@@ -971,6 +1183,7 @@ mod tests {
             log,
             true,
             MAX_SCALE_PERCENT,
+            false,
         ));
         let joined2 = pass2.join(" ");
         assert!(joined2.contains("-progress pipe:1"));
@@ -1008,6 +1221,7 @@ mod tests {
             true,
             VideoEncoder::X264,
             50,
+            false,
         ))
         .join(" ");
         assert!(scaled.contains("-vf scale=trunc(iw*50/100/2)*2:trunc(ih*50/100/2)*2"));
@@ -1020,9 +1234,11 @@ mod tests {
             Path::new("logs/x264"),
             true,
             25,
+            true,
         ))
         .join(" ");
         assert!(pass1.contains("-vf scale=trunc(iw*25/100/2)*2:trunc(ih*25/100/2)*2"));
+        assert!(pass1.contains("-hwaccel auto"));
     }
 
     #[test]
