@@ -6,7 +6,10 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::Duration;
 
-use eframe::egui::{self, Align2, Color32, CornerRadius, FontFamily, FontId, RichText, Stroke};
+use eframe::egui::{
+    self, Align, Align2, Color32, CornerRadius, FontFamily, FontId, Pos2, Rect, RichText, Stroke,
+    StrokeKind, UiBuilder, Vec2, pos2, vec2,
+};
 
 use crate::cli;
 use crate::compress::{self, CompressOptions, ProgressSink};
@@ -14,108 +17,40 @@ use crate::probe;
 
 const TWO_COLUMN_MIN_WIDTH: f32 = 720.0;
 const COLUMN_GAP: f32 = 12.0;
-const CARD_RADIUS: CornerRadius = CornerRadius::same(2);
-const BRACKET_ARM: f32 = 8.0;
+const BRACKET_ARM: f32 = 9.0;
 const GRAIN_SIZE: usize = 256;
 const GRAIN_TILE: f32 = GRAIN_SIZE as f32;
+const STATUS_BAR_HEIGHT: f32 = 24.0;
+const MAX_CONTAINER_WIDTH: f32 = 900.0;
+const MAX_CONTAINER_HEIGHT: f32 = 560.0;
 
-// VVise tactical telemetry palette: near-black CRT grain, semi-transparent
-// gunmetal panels, and blood-crimson highlights.
-const BG: Color32 = Color32::from_rgb(0x09, 0x09, 0x0B); // #09090B
-const CARD_ALT: Color32 = Color32::from_rgb(0x1E, 0x1E, 0x24);
-const FIELD_BG: Color32 = Color32::from_rgb(0x0E, 0x0E, 0x12);
-const BORDER: Color32 = Color32::from_rgb(0x2E, 0x2E, 0x34); // #2E2E34
-const TRACK: Color32 = Color32::from_rgb(0x1B, 0x1B, 0x21);
-const ACCENT: Color32 = Color32::from_rgb(0xE1, 0x1D, 0x48); // #E11D48
-const ACCENT_HOVER: Color32 = Color32::from_rgb(0xF4, 0x3F, 0x5E);
-const ACCENT_GLOW: Color32 = Color32::from_rgb(0xFB, 0x71, 0x85);
-const TEXT: Color32 = Color32::from_rgb(0xF4, 0xF4, 0xF5); // #F4F4F5
-const MUTED: Color32 = Color32::from_rgb(0x8B, 0x8B, 0x96);
-const ERROR: Color32 = Color32::from_rgb(0xFB, 0x71, 0x85);
-const ERROR_BORDER: Color32 = Color32::from_rgb(0x7F, 0x1D, 0x35);
+// VVise industrial palette: weathered dirty gray, recessed charcoal panels,
+// sharp gunmetal borders, and blood-crimson accents.
+const BG: Color32 = Color32::from_rgb(0x20, 0x20, 0x24); // #202024
+const PANEL: Color32 = Color32::from_rgb(0x16, 0x16, 0x19); // #161619
+const PANEL_SHADOW: Color32 = Color32::from_rgb(0x0C, 0x0C, 0x0F);
+const FIELD_BG: Color32 = Color32::from_rgb(0x10, 0x10, 0x13);
+const CARD_ALT: Color32 = Color32::from_rgb(0x1C, 0x1C, 0x21);
+const BORDER: Color32 = Color32::from_rgb(0x38, 0x38, 0x40); // #383840
+const BORDER_SOFT: Color32 = Color32::from_rgb(0x2A, 0x2A, 0x31);
+const TRACK: Color32 = Color32::from_rgb(0x1A, 0x1A, 0x1F);
+const ACCENT: Color32 = Color32::from_rgb(0xDC, 0x26, 0x26); // #DC2626
+const ACCENT_DARK: Color32 = Color32::from_rgb(0x99, 0x1B, 0x1B); // #991B1B
+const ACCENT_HOVER: Color32 = Color32::from_rgb(0xEF, 0x44, 0x44);
+const ACCENT_HOT: Color32 = Color32::from_rgb(0xF8, 0x71, 0x71);
+const TEXT: Color32 = Color32::from_rgb(0xED, 0xEA, 0xE6);
+const MUTED: Color32 = Color32::from_rgb(0x8E, 0x8B, 0x90);
+const FAINT: Color32 = Color32::from_rgb(0x5E, 0x5B, 0x62);
+const ERROR: Color32 = Color32::from_rgb(0xF8, 0x71, 0x71);
+const ERROR_BORDER: Color32 = Color32::from_rgb(0x7F, 0x1D, 0x24);
+const ERROR_FILL: Color32 = Color32::from_rgb(0x24, 0x13, 0x17);
+const ACTIVE_FILL: Color32 = Color32::from_rgb(0x2A, 0x15, 0x19);
+const LOADED_FILL: Color32 = Color32::from_rgb(0x19, 0x14, 0x17);
 
-/// Semi-transparent tactical panels: the CRT grain bleeds through the dark fill.
-fn panel_fill() -> Color32 {
-    Color32::from_rgba_unmultiplied(16, 16, 20, 220)
-}
-
-fn accent_soft_fill() -> Color32 {
-    Color32::from_rgba_unmultiplied(225, 29, 72, 32)
-}
-
-fn error_fill() -> Color32 {
-    Color32::from_rgba_unmultiplied(34, 14, 18, 225)
-}
-
-/// Deterministic 256x256 tileable dark-charcoal film grain with faint CRT
-/// scanlines and scattered dust specks. Generated once on startup.
-fn generate_film_grain() -> egui::ColorImage {
-    let mut state: u32 = 0x5EED_1A7E;
-    let mut next = || {
-        state ^= state << 13;
-        state ^= state >> 17;
-        state ^= state << 5;
-        state
-    };
-
-    let total = GRAIN_SIZE * GRAIN_SIZE;
-    let mut pixels = Vec::with_capacity(total);
-    for y in 0..GRAIN_SIZE {
-        for _ in 0..GRAIN_SIZE {
-            let sample = next();
-            let mut grain = (sample % 9) as i16 - 4;
-            if y % 4 == 0 {
-                grain -= 1;
-            }
-            if (next() & 0xFF) < 5 {
-                grain += 2;
-            }
-            pixels.push(Color32::from_rgb(
-                (9i16 + grain).clamp(0, 255) as u8,
-                (9i16 + grain).clamp(0, 255) as u8,
-                (11i16 + grain).clamp(0, 255) as u8,
-            ));
-        }
-    }
-
-    for _ in 0..96 {
-        let index = next() as usize % total;
-        let brightness = 28 + (next() % 46) as u8;
-        pixels[index] = if (next() & 3) == 0 {
-            Color32::from_rgb(brightness.saturating_add(12), brightness, brightness)
-        } else {
-            Color32::from_rgb(brightness, brightness, brightness.saturating_add(3))
-        };
-    }
-
-    egui::ColorImage::new([GRAIN_SIZE, GRAIN_SIZE], pixels)
-}
-
-/// Start the desktop GUI. Used when vvise.exe is launched with no arguments.
-pub fn run() -> ExitCode {
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("VVise - H.264 Video Compressor")
-            .with_inner_size([760.0, 580.0])
-            .with_min_inner_size([460.0, 520.0]),
-        ..Default::default()
-    };
-
-    match eframe::run_native(
-        "VVise",
-        options,
-        Box::new(|cc| Ok(Box::new(VviseApp::new(cc)))),
-    ) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
-            rfd::MessageDialog::new()
-                .set_level(rfd::MessageLevel::Error)
-                .set_title("VVise")
-                .set_description(format!("Could not start the VVise window:\n{error}"))
-                .show();
-            ExitCode::FAILURE
-        }
-    }
+#[derive(Debug, Clone)]
+struct SourceMedia {
+    bytes: u64,
+    info: Option<probe::VideoInfo>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -135,6 +70,64 @@ fn layout_mode(available_width: f32) -> LayoutMode {
         LayoutMode::TwoColumn
     } else {
         LayoutMode::SingleColumn
+    }
+}
+
+fn container_rect(full: Rect) -> Rect {
+    let available = full.shrink2(vec2(12.0, 10.0));
+    let width = available.width().clamp(0.0, MAX_CONTAINER_WIDTH);
+    let height = available.height().clamp(0.0, MAX_CONTAINER_HEIGHT);
+    Rect::from_center_size(full.center(), vec2(width, height))
+}
+
+fn format_bytes(bytes: u64) -> String {
+    let value = bytes as f64;
+    if value >= 1_000_000_000.0 {
+        format!("{:.2} GB", value / 1_000_000_000.0)
+    } else if value >= 1_000_000.0 {
+        format!("{:.1} MB", value / 1_000_000.0)
+    } else if value >= 1_000.0 {
+        format!("{:.1} KB", value / 1_000.0)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+fn format_duration(seconds: f64) -> String {
+    if !seconds.is_finite() || seconds <= 0.0 {
+        return "--:--".to_string();
+    }
+    let total = seconds.floor() as u64;
+    let hours = total / 3600;
+    let minutes = (total % 3600) / 60;
+    let secs = total % 60;
+    if hours > 0 {
+        format!("{hours}:{minutes:02}:{secs:02}")
+    } else {
+        format!("{minutes:02}:{secs:02}")
+    }
+}
+
+/// Output dimensions matching ffmpeg's even-dimension scale filter.
+fn scaled_dimensions(width: u32, height: u32, percent: u8) -> (u32, u32) {
+    let scale = |dimension: u32| -> u32 {
+        let scaled = if percent >= 100 {
+            u64::from(dimension) / 2 * 2
+        } else {
+            (u64::from(dimension) * u64::from(percent) / 100) / 2 * 2
+        };
+        scaled.max(2) as u32
+    };
+    (scale(width), scale(height))
+}
+
+fn elide(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        text.to_string()
+    } else {
+        let mut shortened: String = text.chars().take(max_chars.saturating_sub(3)).collect();
+        shortened.push_str("...");
+        shortened
     }
 }
 
@@ -162,6 +155,7 @@ enum WorkerMessage {
 struct VviseApp {
     grain: egui::TextureHandle,
     input_path: Option<PathBuf>,
+    source: Option<SourceMedia>,
     output_file_name: String,
     output_folder: Option<PathBuf>,
     mode: InputMode,
@@ -176,6 +170,109 @@ struct VviseApp {
     status_label: String,
 }
 
+/// Deterministic 256x256 tileable dirty industrial grain: heavy per-pixel
+/// noise over #202024, coarse grime mottling, horizontal scanlines, scratches
+/// and scattered dust/rust specks. Generated once on startup.
+fn generate_film_grain() -> egui::ColorImage {
+    let mut state: u32 = 0x5EED_1A7E;
+    let mut next = || {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        state
+    };
+
+    let mut coarse = [0i16; 16 * 16];
+    for cell in &mut coarse {
+        *cell = (next() % 11) as i16 - 5;
+    }
+
+    let total = GRAIN_SIZE * GRAIN_SIZE;
+    let mut pixels = Vec::with_capacity(total);
+    for y in 0..GRAIN_SIZE {
+        let scanline = match y % 4 {
+            0 => -8,
+            2 => 1,
+            _ => 0,
+        };
+        for x in 0..GRAIN_SIZE {
+            let sample = next();
+            let fine = ((sample & 0xFF) as i16 - 128) * 14 / 128;
+            let tint = ((sample >> 8) & 0x07) as i16 - 3;
+            let grime = coarse[(y / 16) * 16 + (x / 16)];
+            let value = |base: i16, delta: i16| -> u8 {
+                (base + fine + grime + scanline + delta).clamp(0, 255) as u8
+            };
+            pixels.push(Color32::from_rgb(
+                value(33, 0),
+                value(32, tint / 2),
+                value(37, tint),
+            ));
+        }
+    }
+
+    // Faint vertical grime streaks and scratches.
+    for _ in 0..22 {
+        let x = (next() as usize) % GRAIN_SIZE;
+        let y0 = (next() as usize) % GRAIN_SIZE;
+        let len = 6 + (next() as usize) % 42;
+        let bright = (next() & 1) == 0;
+        let shade = if bright { 16 } else { -12 };
+        for step in 0..len {
+            let y = (y0 + step) % GRAIN_SIZE;
+            let index = y * GRAIN_SIZE + x;
+            let pixel = pixels[index];
+            pixels[index] = Color32::from_rgb(
+                (i16::from(pixel.r()) + shade).clamp(0, 255) as u8,
+                (i16::from(pixel.g()) + shade).clamp(0, 255) as u8,
+                (i16::from(pixel.b()) + shade).clamp(0, 255) as u8,
+            );
+        }
+    }
+
+    // Dust, metal flecks, and dirty rust specks.
+    for _ in 0..220 {
+        let index = (next() as usize) % total;
+        let kind = next() % 5;
+        pixels[index] = match kind {
+            0 => Color32::from_rgb(118, 112, 104),
+            1 => Color32::from_rgb(74, 46, 36),
+            2 => Color32::from_rgb(10, 10, 12),
+            3 => Color32::from_rgb(94, 34, 32),
+            _ => Color32::from_rgb(52, 52, 58),
+        };
+    }
+
+    egui::ColorImage::new([GRAIN_SIZE, GRAIN_SIZE], pixels)
+}
+
+/// Start the desktop GUI. Used when vvise.exe is launched with no arguments.
+pub fn run() -> ExitCode {
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("VVise")
+            .with_inner_size([760.0, 580.0])
+            .with_min_inner_size([460.0, 520.0]),
+        ..Default::default()
+    };
+
+    match eframe::run_native(
+        "VVise",
+        options,
+        Box::new(|cc| Ok(Box::new(VviseApp::new(cc)))),
+    ) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            rfd::MessageDialog::new()
+                .set_level(rfd::MessageLevel::Error)
+                .set_title("VVise")
+                .set_description(format!("Could not start the VVise window:\n{error}"))
+                .show();
+            ExitCode::FAILURE
+        }
+    }
+}
+
 impl VviseApp {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         configure_style(&cc.egui_ctx);
@@ -187,6 +284,7 @@ impl VviseApp {
         Self {
             grain,
             input_path: None,
+            source: None,
             output_file_name: String::new(),
             output_folder: None,
             mode: InputMode::TargetSize,
@@ -206,8 +304,11 @@ impl VviseApp {
         matches!(self.job, JobState::Working)
     }
 
-    fn has_status(&self) -> bool {
-        !matches!(self.job, JobState::Idle)
+    fn has_status_card(&self) -> bool {
+        matches!(
+            self.job,
+            JobState::Working | JobState::Done(_) | JobState::Failed(_)
+        )
     }
 
     fn reset_result(&mut self) {
@@ -270,6 +371,9 @@ impl VviseApp {
             self.displayed_progress = 0.0;
             return;
         }
+        let bytes = fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
+        let info = probe::probe_video(&path).ok();
+        self.source = Some(SourceMedia { bytes, info });
         self.output_file_name = default_output_filename(&path);
         self.output_folder = Some(default_output_folder(&path));
         self.input_path = Some(path);
@@ -363,36 +467,40 @@ impl VviseApp {
             ctx_bg.request_repaint();
         });
     }
-
+}
+impl VviseApp {
     fn draw_header(&self, ui: &mut egui::Ui) {
+        ui.spacing_mut().item_spacing.y = 0.0;
         ui.horizontal(|ui| {
-            let (mark_rect, _) =
-                ui.allocate_exact_size(egui::vec2(4.0, 28.0), egui::Sense::hover());
-            ui.painter()
-                .rect_filled(mark_rect, CornerRadius::ZERO, ACCENT);
+            let (mark_rect, _) = ui.allocate_exact_size(vec2(5.0, 30.0), egui::Sense::hover());
+            let painter = ui.painter();
+            painter.rect_filled(mark_rect, CornerRadius::ZERO, ACCENT);
+            painter.rect_filled(
+                Rect::from_min_max(
+                    pos2(mark_rect.left(), mark_rect.bottom() - 9.0),
+                    mark_rect.max,
+                ),
+                CornerRadius::ZERO,
+                ACCENT_DARK,
+            );
+            ui.add_space(4.0);
+            ui.label(mono("VVise", 22.0, TEXT).strong());
             ui.add_space(2.0);
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
-                ui.label(mono("VVise", 22.0, TEXT).strong());
-                ui.label(mono(
-                    "H.264 VIDEO COMPRESSOR // TACTICAL TELEMETRY",
-                    8.5,
-                    MUTED,
-                ));
-            });
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(mono(
-                    format!("SYS // v{}", env!("CARGO_PKG_VERSION")),
-                    9.5,
-                    MUTED,
-                ));
+            ui.label(mono("H.264 Video Compression", 9.5, MUTED));
+            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                ui.label(mono(format!("v{}", env!("CARGO_PKG_VERSION")), 8.5, MUTED));
             });
         });
-        ui.add_space(2.0);
+        ui.add_space(5.0);
         let (rule_rect, _) =
-            ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());
-        ui.painter()
-            .rect_filled(rule_rect, CornerRadius::ZERO, BORDER);
+            ui.allocate_exact_size(vec2(ui.available_width(), 1.0), egui::Sense::hover());
+        let painter = ui.painter();
+        painter.rect_filled(rule_rect, CornerRadius::ZERO, BORDER);
+        painter.rect_filled(
+            Rect::from_min_size(rule_rect.min, vec2(72.0, 1.0)),
+            CornerRadius::ZERO,
+            ACCENT,
+        );
         ui.add_space(8.0);
     }
 
@@ -404,120 +512,237 @@ impl VviseApp {
         } else {
             egui::Sense::click()
         };
-
-        let (rect, response) =
-            ui.allocate_exact_size(egui::vec2(ui.available_width(), height), sense);
+        let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), height), sense);
+        let response = if working {
+            response
+        } else {
+            response.on_hover_cursor(egui::CursorIcon::PointingHand)
+        };
         let active = (response.hovered() || hovering) && !working;
         let loaded = self.input_path.is_some();
-        let (fill, border, width) = if active {
-            (accent_soft_fill(), ACCENT_HOVER, 2.0)
+        let glow = active || loaded;
+
+        let (fill, border, bracket) = if active {
+            (ACTIVE_FILL, ACCENT_HOVER, ACCENT_HOT)
         } else if loaded {
-            (
-                Color32::from_rgba_unmultiplied(20, 15, 19, 220),
-                ACCENT,
-                1.0,
-            )
+            (LOADED_FILL, ACCENT, ACCENT)
         } else {
-            (panel_fill(), BORDER, 1.0)
+            (PANEL, BORDER, ACCENT_DARK)
         };
         let painter = ui.painter();
-        painter.rect_filled(rect, CARD_RADIUS, fill);
+        painter.rect_filled(rect, CornerRadius::ZERO, fill);
+        painter.line_segment(
+            [
+                rect.left_top() + vec2(1.0, 1.0),
+                rect.right_top() + vec2(-1.0, 1.0),
+            ],
+            Stroke::new(1.0, PANEL_SHADOW),
+        );
         painter.rect_stroke(
             rect,
-            CARD_RADIUS,
-            Stroke::new(width, border),
-            egui::StrokeKind::Inside,
+            CornerRadius::ZERO,
+            Stroke::new(1.0, border),
+            StrokeKind::Inside,
         );
-        draw_corner_brackets(
-            painter,
-            rect,
-            if active { ACCENT_HOVER } else { ACCENT },
-            BRACKET_ARM,
-        );
+        draw_corner_brackets(painter, rect, bracket, 12.0, 2.0);
 
-        painter.text(
-            rect.min + egui::vec2(14.0, 12.0),
-            Align2::LEFT_TOP,
-            "INPUT // CH-01",
-            FontId::monospace(9.0),
-            if active || loaded {
-                ACCENT_HOVER
-            } else {
-                MUTED
-            },
-        );
-        let target_state = if working {
-            "RX // ENCODING"
-        } else if active {
-            "TGT // ACQUIRE"
+        let tag_color = if active {
+            ACCENT_HOT
         } else if loaded {
-            "TGT // LOCKED"
+            ACCENT_HOVER
         } else {
-            "TGT // STANDBY"
+            MUTED
         };
+        let marker = Rect::from_min_size(rect.min + vec2(12.0, 12.0), vec2(5.0, 5.0));
+        painter.rect_filled(marker, CornerRadius::ZERO, bracket);
         painter.text(
-            rect.right_top() + egui::vec2(-14.0, 12.0),
-            Align2::RIGHT_TOP,
-            target_state,
-            FontId::monospace(8.5),
-            if active || loaded {
-                ACCENT_HOVER
-            } else {
-                MUTED
-            },
+            rect.min + vec2(22.0, 9.5),
+            Align2::LEFT_TOP,
+            "INPUT",
+            FontId::monospace(9.0),
+            tag_color,
         );
 
-        // Crimson target reticle: subtle while idle, hot on hover or file lock.
-        let center = rect.center();
-        let compact = rect.height() < 160.0;
-        let radius = if compact { 18.0 } else { 22.0 };
-        let outer_tick = radius + if compact { 10.0 } else { 12.0 };
-        let glow = active || loaded;
-        let reticle = if glow {
-            ACCENT_GLOW
+        // Multi-ring crimson crosshair.
+        let compact = rect.height() < 212.0;
+        let radius = (rect.height() * 0.19).clamp(26.0, 104.0);
+        let center = pos2(rect.center().x, rect.top() + rect.height() * 0.41);
+        let hot = if active {
+            ACCENT_HOT
+        } else if loaded {
+            ACCENT_HOVER
         } else {
-            Color32::from_rgba_unmultiplied(225, 29, 72, 115)
+            ACCENT
+        };
+        let bright = if active {
+            ACCENT_HOT
+        } else if loaded {
+            ACCENT
+        } else {
+            ACCENT_DARK
+        };
+        let dim = if glow {
+            Color32::from_rgba_unmultiplied(239, 68, 68, 155)
+        } else {
+            Color32::from_rgba_unmultiplied(153, 27, 27, 175)
         };
         if glow {
             painter.circle_filled(
                 center,
-                radius + 8.0,
-                Color32::from_rgba_unmultiplied(225, 29, 72, 20),
+                radius * 1.55,
+                Color32::from_rgba_unmultiplied(220, 38, 38, 14),
             );
-            painter.circle_stroke(
+            painter.circle_filled(
                 center,
-                radius + 4.5,
-                Stroke::new(1.0, Color32::from_rgba_unmultiplied(244, 63, 94, 85)),
+                radius * 1.12,
+                Color32::from_rgba_unmultiplied(220, 38, 38, 18),
             );
         }
-        painter.circle_stroke(center, radius, Stroke::new(1.5, reticle));
-        let inner = radius - 5.0;
-        let plus = Stroke::new(1.0, reticle);
-        painter.line_segment(
-            [
-                center - egui::vec2(inner, 0.0),
-                center + egui::vec2(inner, 0.0),
-            ],
-            plus,
-        );
-        painter.line_segment(
-            [
-                center - egui::vec2(0.0, inner),
-                center + egui::vec2(0.0, inner),
-            ],
-            plus,
-        );
-        let tick_stroke = Stroke::new(1.5, reticle);
-        for (dx, dy) in [(1.0f32, 0.0f32), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
-            let start = center + egui::vec2(dx * (radius + 4.0), dy * (radius + 4.0));
-            let end = center + egui::vec2(dx * outer_tick, dy * outer_tick);
-            painter.line_segment([start, end], tick_stroke);
+        for start in [12.0f32, 102.0, 192.0, 282.0] {
+            draw_arc(
+                painter,
+                center,
+                radius,
+                start,
+                start + 66.0,
+                Stroke::new(1.6, bright),
+            );
+            draw_arc(
+                painter,
+                center,
+                radius + 7.0,
+                start + 8.0,
+                start + 58.0,
+                Stroke::new(1.0, dim),
+            );
         }
-        painter.circle_filled(center, 1.5, reticle);
+        painter.circle_stroke(center, radius * 0.67, Stroke::new(1.0, dim));
+        painter.circle_filled(
+            center,
+            radius * 0.31,
+            Color32::from_rgba_unmultiplied(220, 38, 38, if glow { 26 } else { 12 }),
+        );
+        painter.circle_stroke(center, radius * 0.31, Stroke::new(1.4, bright));
+        let arm = Stroke::new(1.0, dim);
+        let reach = radius * 0.94;
+        let inner_gap = radius * 0.38;
+        for (dx, dy) in [(1.0f32, 0.0f32), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
+            let dir = vec2(dx, dy);
+            painter.line_segment([center + dir * inner_gap, center + dir * reach], arm);
+        }
+        let tick_outer = radius + if compact { 10.0 } else { 14.0 };
+        for (dx, dy) in [(1.0f32, 0.0f32), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
+            let dir = vec2(dx, dy);
+            painter.line_segment(
+                [center + dir * (radius + 3.0), center + dir * tick_outer],
+                Stroke::new(2.0, hot),
+            );
+        }
+        for (dx, dy) in [
+            (0.707f32, 0.707f32),
+            (-0.707, 0.707),
+            (0.707, -0.707),
+            (-0.707, -0.707),
+        ] {
+            let dir = vec2(dx, dy);
+            painter.line_segment(
+                [
+                    center + dir * (radius * 0.78),
+                    center + dir * (radius * 0.93),
+                ],
+                Stroke::new(1.2, dim),
+            );
+        }
+        painter.circle_filled(center, 2.3, hot);
+        painter.circle_stroke(center, 4.8, Stroke::new(1.0, dim));
 
-        let title_size = if compact { 13.5 } else { 15.0 };
-        let subtitle_size = if compact { 9.0 } else { 9.5 };
-        let max_chars = ((rect.width() - 32.0) / (title_size * 0.61)).max(12.0) as usize;
+        // Source information callouts on angled leader lines.
+        let source = self.source.as_ref();
+        let info = source.and_then(|media| media.info);
+        let (res_value, dur_value, size_value) = if loaded {
+            (
+                info.map(|video| format!("{}x{}", video.width, video.height))
+                    .unwrap_or_else(|| "--".to_string()),
+                info.map(|video| format_duration(video.duration))
+                    .unwrap_or_else(|| "--:--".to_string()),
+                source
+                    .map(|media| format_bytes(media.bytes))
+                    .unwrap_or_else(|| "--".to_string()),
+            )
+        } else {
+            ("--".to_string(), "--:--".to_string(), "--".to_string())
+        };
+        let value_color = if loaded { TEXT } else { FAINT };
+        let callout_tag = if active {
+            ACCENT_HOT
+        } else if loaded {
+            ACCENT_HOVER
+        } else {
+            Color32::from_rgb(0x7A, 0x24, 0x28)
+        };
+        let line_color = if active {
+            ACCENT_HOT
+        } else if loaded {
+            ACCENT
+        } else {
+            Color32::from_rgb(0x5A, 0x1D, 0x24)
+        };
+        let text_y_top = rect.top() + if compact { 24.0 } else { 32.0 };
+        let text_y_bottom = rect.bottom() - if compact { 28.0 } else { 36.0 };
+        let left_x = rect.left() + 12.0;
+        let right_x = rect.right() - 12.0;
+        let diag = radius * 0.707_106_77;
+        let callout_font = if compact { 8.2 } else { 8.8 };
+        for spec in [
+            CalloutSpec {
+                anchor: center + vec2(-diag, -diag),
+                edge_x: left_x,
+                text_y: text_y_top,
+                side: CalloutSide::Left,
+                tag: "RES",
+                value: res_value,
+                tag_color: callout_tag,
+                value_color,
+                line_color,
+                font_size: callout_font,
+            },
+            CalloutSpec {
+                anchor: center + vec2(diag, -diag),
+                edge_x: right_x,
+                text_y: text_y_top,
+                side: CalloutSide::Right,
+                tag: "DUR",
+                value: dur_value,
+                tag_color: callout_tag,
+                value_color,
+                line_color,
+                font_size: callout_font,
+            },
+            CalloutSpec {
+                anchor: center + vec2(-diag, diag),
+                edge_x: left_x,
+                text_y: text_y_bottom,
+                side: CalloutSide::Left,
+                tag: "SIZE",
+                value: size_value,
+                tag_color: callout_tag,
+                value_color,
+                line_color,
+                font_size: callout_font,
+            },
+        ] {
+            draw_herschel_callout(painter, &spec);
+        }
+
+        let large = !compact && rect.height() >= 320.0;
+        let title_size = if compact {
+            12.5
+        } else if large {
+            17.0
+        } else {
+            14.5
+        };
+        let max_chars = ((rect.width() - 36.0) / (title_size * 0.61)).max(10.0) as usize;
         let title = match &self.input_path {
             Some(path) => elide(
                 &path
@@ -526,52 +751,54 @@ impl VviseApp {
                     .unwrap_or_else(|| path.display().to_string()),
                 max_chars,
             ),
-            None => "Drop a video here".to_string(),
+            None => "DROP VIDEO HERE".to_string(),
         };
         let subtitle = if working {
-            "Compression in progress..."
+            "Encoding in progress"
         } else if loaded {
-            "Click or drop another file to replace"
+            "Click or drag to replace"
         } else {
-            "or click to browse for a video file"
+            "Click or drag to select a video"
         };
-        let title_color = if loaded || active { ACCENT_HOVER } else { TEXT };
-        let text_y = center.y + if compact { 38.0 } else { 46.0 };
+        let title_color = if loaded || active { ACCENT_HOT } else { TEXT };
+        let title_y = center.y + radius + if compact { 12.0 } else { 18.0 };
         painter.text(
-            egui::pos2(center.x, text_y),
+            pos2(center.x, title_y),
             Align2::CENTER_CENTER,
             title,
             FontId::monospace(title_size),
             title_color,
         );
         painter.text(
-            egui::pos2(center.x, text_y + if compact { 15.0 } else { 17.0 }),
+            pos2(
+                center.x,
+                title_y
+                    + if compact {
+                        14.0
+                    } else if large {
+                        19.0
+                    } else {
+                        16.0
+                    },
+            ),
             Align2::CENTER_CENTER,
             subtitle,
-            FontId::monospace(subtitle_size),
+            FontId::monospace(if compact {
+                8.0
+            } else if large {
+                9.5
+            } else {
+                8.5
+            }),
             MUTED,
         );
 
-        let mut browse = response.clicked() && !working;
-        ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            let button = egui::Button::new(mono("Select Video File", 11.5, TEXT).strong())
-                .corner_radius(CARD_RADIUS)
-                .min_size(egui::vec2(150.0, 28.0));
-            if ui.add_enabled(!working, button).clicked() {
-                browse = true;
-            }
-            if !loaded {
-                ui.add_space(2.0);
-                ui.label(mono("MP4 // MOV // MKV // WEBM // AVI", 8.5, MUTED));
-            }
-        });
-
-        if browse {
+        if response.clicked() && !working {
             self.browse_for_video();
         }
     }
-
+}
+impl VviseApp {
     fn draw_output(&mut self, ui: &mut egui::Ui) {
         let working = self.is_working();
         let has_input = self.input_path.is_some();
@@ -579,30 +806,35 @@ impl VviseApp {
         let mut filename_changed = false;
         let mut change_folder = false;
 
-        tactical_card(ui, true, |ui| {
+        tactical_card(ui, ACCENT_DARK, |ui| {
             ui.set_min_width(ui.available_width());
             section_heading(ui, "OUTPUT");
-
-            ui.label(mono("Filename", 11.0, MUTED));
+            ui.label(mono("OUTPUT FILENAME", 8.5, MUTED));
             let hint = if has_input {
                 "output_vvise.mp4"
             } else {
                 "Select a video file first"
             };
+            ui.scope(|ui| {
+                ui.style_mut().visuals.extreme_bg_color = FIELD_BG;
+                ui.style_mut().visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, BORDER);
+                ui.style_mut().visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, ACCENT);
+                ui.style_mut().visuals.widgets.active.bg_stroke = Stroke::new(1.0, ACCENT_HOVER);
+            });
             let response = ui
                 .add_enabled_ui(editable, |ui| {
                     ui.add(
                         egui::TextEdit::singleline(&mut self.output_file_name)
                             .hint_text(hint)
                             .desired_width(f32::INFINITY)
-                            .margin(egui::Margin::symmetric(9, 7))
+                            .margin(egui::Margin::symmetric(8, 5))
                             .font(egui::TextStyle::Monospace),
                     )
                 })
                 .inner;
             filename_changed = response.changed();
 
-            ui.add_space(4.0);
+            ui.add_space(2.0);
             let has_folder = self.output_folder.is_some();
             let folder_text = self
                 .output_folder
@@ -610,17 +842,17 @@ impl VviseApp {
                 .map(|folder| folder.display().to_string())
                 .unwrap_or_else(|| "Select a video file first".to_string());
             ui.horizontal(|ui| {
-                ui.label(mono("Save folder", 11.0, MUTED));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let change = egui::Button::new(mono("Change...", 11.0, TEXT))
-                        .corner_radius(CARD_RADIUS)
-                        .min_size(egui::vec2(74.0, 26.0));
+                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.label(mono("SAVE FOLDER", 8.5, MUTED));
+                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                    let change = egui::Button::new(mono("Change...", 9.5, TEXT))
+                        .corner_radius(CornerRadius::ZERO)
+                        .min_size(vec2(68.0, 22.0));
                     if ui.add_enabled(editable, change).clicked() {
                         change_folder = true;
                     }
                     ui.add_space(2.0);
-                    let label =
-                        ui.add(egui::Label::new(mono(&folder_text, 10.0, MUTED)).truncate());
+                    let label = ui.add(egui::Label::new(mono(&folder_text, 9.0, MUTED)).truncate());
                     if has_folder {
                         label.on_hover_text(folder_text);
                     }
@@ -638,7 +870,7 @@ impl VviseApp {
 
     fn draw_settings(&mut self, ui: &mut egui::Ui) {
         let working = self.is_working();
-        tactical_card(ui, false, |ui| {
+        tactical_card(ui, ACCENT_DARK, |ui| {
             ui.set_min_width(ui.available_width());
             section_heading(ui, "ENCODING MODE");
 
@@ -648,56 +880,58 @@ impl VviseApp {
                 ui.spacing_mut().item_spacing.x = gap;
                 if mode_button(
                     ui,
-                    "Target Size",
+                    "TARGET SIZE",
                     self.mode == InputMode::TargetSize,
                     tab_width,
-                    28.0,
+                    25.0,
                     !working,
                 ) {
                     self.mode = InputMode::TargetSize;
                 }
                 if mode_button(
                     ui,
-                    "Quality (CRF)",
+                    "QUALITY (CRF)",
                     self.mode == InputMode::Quality,
                     tab_width,
-                    28.0,
+                    25.0,
                     !working,
                 ) {
                     self.mode = InputMode::Quality;
                 }
             });
 
-            ui.add_space(5.0);
             match self.mode {
                 InputMode::TargetSize => {
-                    ui.horizontal(|ui| {
-                        ui.label(mono("Maximum file size", 11.5, TEXT));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.scope(|ui| {
-                                ui.style_mut().override_font_id = Some(FontId::monospace(12.0));
-                                ui.add_enabled(
-                                    !working,
-                                    egui::DragValue::new(&mut self.size_mb)
-                                        .range(1.0..=100_000.0)
-                                        .speed(0.5)
-                                        .max_decimals(2)
-                                        .suffix(" MB"),
-                                );
-                            });
-                        });
+                    ui.label(mono("TARGET SIZE", 10.0, TEXT).strong());
+                    let field_width = ui.available_width();
+                    ui.scope(|ui| {
+                        let style = ui.style_mut();
+                        style.override_font_id = Some(FontId::monospace(14.0));
+                        let widgets = &mut style.visuals.widgets;
+                        widgets.inactive.weak_bg_fill = FIELD_BG;
+                        widgets.hovered.weak_bg_fill = CARD_ALT;
+                        widgets.active.weak_bg_fill = CARD_ALT;
+                        widgets.inactive.bg_stroke = Stroke::new(1.0, BORDER);
+                        widgets.hovered.bg_stroke = Stroke::new(1.0, ACCENT);
+                        widgets.active.bg_stroke = Stroke::new(1.0, ACCENT_HOVER);
+                        ui.add_enabled(
+                            !working,
+                            egui::DragValue::new(&mut self.size_mb)
+                                .range(1.0..=100_000.0)
+                                .speed(0.5)
+                                .min_decimals(1)
+                                .max_decimals(2)
+                                .suffix(" MB")
+                                .min_size(vec2(field_width, 30.0)),
+                        );
                     });
-                    ui.label(mono(
-                        "Two-pass H.264 with strict size verification.",
-                        10.0,
-                        MUTED,
-                    ));
+                    ui.label(mono("Two-pass H.264 with strict size check.", 8.5, MUTED));
                 }
                 InputMode::Quality => {
                     ui.horizontal(|ui| {
                         ui.label(mono(format!("CRF {}", self.crf), 12.0, TEXT).strong());
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.label(mono("18 higher // 35 smaller", 9.0, MUTED));
+                        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                            ui.label(mono("18 = higher quality, 35 = smaller file", 8.0, MUTED));
                         });
                     });
                     let slider_width = ui.available_width();
@@ -711,18 +945,40 @@ impl VviseApp {
                         );
                     });
                     ui.label(mono(
-                        "Lower CRF means higher quality and a larger file.",
-                        10.0,
+                        "Lower CRF keeps more quality and makes a larger file.",
+                        8.5,
                         MUTED,
                     ));
                 }
+            }
+
+            ui.add_space(1.0);
+            let (rule_rect, _) =
+                ui.allocate_exact_size(vec2(ui.available_width(), 1.0), egui::Sense::hover());
+            ui.painter()
+                .rect_filled(rule_rect, CornerRadius::ZERO, BORDER_SOFT);
+            ui.add_enabled(
+                !working,
+                egui::Checkbox::new(&mut self.use_gpu, mono("Use GPU acceleration", 10.0, TEXT)),
+            );
+            if self.use_gpu {
+                let note = match self.mode {
+                    InputMode::TargetSize => {
+                        "Size mode always uses two-pass libx264, even with GPU enabled."
+                    }
+                    InputMode::Quality => {
+                        "Probes NVENC, AMF, or QSV, then falls back to libx264 if needed."
+                    }
+                };
+                ui.label(mono(note, 8.5, MUTED));
             }
         });
     }
 
     fn draw_resolution(&mut self, ui: &mut egui::Ui) {
         let working = self.is_working();
-        tactical_card(ui, false, |ui| {
+        let source_info = self.source.as_ref().and_then(|media| media.info);
+        tactical_card(ui, ACCENT_DARK, |ui| {
             ui.set_min_width(ui.available_width());
             section_heading(ui, "RESOLUTION");
 
@@ -737,230 +993,314 @@ impl VviseApp {
                         &label,
                         self.resolution_percent == percent,
                         tab_width,
-                        28.0,
+                        25.0,
                         !working,
                     ) {
                         self.resolution_percent = percent;
                     }
                 }
             });
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                ui.label(mono(
-                    format!("{:>3}%", self.resolution_percent),
-                    10.5,
-                    ACCENT_HOVER,
-                ));
-                let note = if self.resolution_percent == 100 {
-                    "Source resolution // aspect kept // even dimensions"
-                } else {
-                    "of source // aspect kept // even dimensions"
-                };
-                ui.add(egui::Label::new(mono(note, 9.0, MUTED)).truncate());
-            });
+            let note = match source_info {
+                Some(info) => {
+                    let (width, height) =
+                        scaled_dimensions(info.width, info.height, self.resolution_percent);
+                    format!("Output: {width}x{height}")
+                }
+                None if self.resolution_percent >= 100 => "Output: source resolution".to_string(),
+                None => format!("Output: {}% of source resolution", self.resolution_percent),
+            };
+            ui.label(mono(note, 8.5, MUTED));
         });
     }
 
-    fn draw_gpu(&mut self, ui: &mut egui::Ui) {
-        let working = self.is_working();
-        tactical_card(ui, false, |ui| {
-            ui.set_min_width(ui.available_width());
-            ui.add_enabled(
-                !working,
-                egui::Checkbox::new(&mut self.use_gpu, mono("Use GPU acceleration", 11.5, TEXT)),
-            );
-            if self.use_gpu {
-                ui.add_space(1.0);
-                let note = match self.mode {
-                    InputMode::TargetSize => {
-                        "Size mode always uses two-pass libx264, even with GPU enabled."
-                    }
-                    InputMode::Quality => {
-                        "Tries NVENC, AMF, or QSV, then falls back to libx264 if needed."
-                    }
-                };
-                ui.label(mono(note, 9.5, MUTED));
-            }
-        });
-    }
-
-    fn draw_compress(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+    fn draw_compress(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, height: f32) {
         let working = self.is_working();
         let enabled = self.input_path.is_some() && !working;
         let label = if working {
-            "Compressing..."
+            format!("COMPRESSING... {:.0}%", self.displayed_progress * 100.0)
         } else {
-            "Compress"
+            "COMPRESS".to_string()
         };
         if accent_button(
             ui,
-            label,
+            &label,
             enabled,
-            egui::vec2(ui.available_width(), 38.0),
-            14.0,
+            vec2(ui.available_width(), height),
+            if working { 13.0 } else { 15.0 },
         ) {
             self.start_compression(ctx);
         }
     }
 
-    fn draw_status(&self, ui: &mut egui::Ui) {
-        match &self.job {
-            JobState::Idle => {}
-            JobState::Working => self.draw_progress(ui),
-            JobState::Done(result) => draw_done(ui, result),
-            JobState::Failed(message) => draw_error(ui, message),
-        }
-    }
-
     fn draw_progress(&self, ui: &mut egui::Ui) {
-        tactical_card(ui, true, |ui| {
+        let percent = self.displayed_progress.clamp(0.0, 1.0) * 100.0;
+        tactical_card(ui, ACCENT, |ui| {
             ui.set_min_width(ui.available_width());
-            section_heading(ui, "PROGRESS");
-            let label = if self.status_label.is_empty() {
-                "Compressing..."
-            } else {
-                self.status_label.as_str()
-            };
+            ui.spacing_mut().item_spacing.y = 4.0;
             ui.horizontal(|ui| {
-                let available = ui.available_width();
-                ui.allocate_ui_with_layout(
-                    egui::vec2((available - 52.0).max(40.0), 18.0),
-                    egui::Layout::left_to_right(egui::Align::Center),
-                    |ui| {
-                        ui.add(egui::Label::new(mono(label, 11.0, TEXT)).truncate());
-                    },
-                );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(
-                        mono(
-                            format!("{:.0}%", self.displayed_progress * 100.0),
-                            12.5,
-                            ACCENT_HOVER,
-                        )
-                        .strong(),
-                    );
+                ui.label(mono("ENCODING", 9.0, MUTED).strong());
+                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(mono(format!("{percent:.0}%"), 12.0, ACCENT_HOT).strong());
                 });
             });
-            ui.add_space(7.0);
-            draw_progress_bar(ui, self.displayed_progress, ACCENT);
+            let (bar, _) =
+                ui.allocate_exact_size(vec2(ui.available_width(), 10.0), egui::Sense::hover());
+            paint_progress_bar(ui.painter(), bar, self.displayed_progress);
+            let label = if self.status_label.trim().is_empty() {
+                "Preparing...".to_string()
+            } else {
+                self.status_label.clone()
+            };
+            ui.add(egui::Label::new(mono(label, 8.5, MUTED)).truncate());
         });
     }
 }
 
-impl eframe::App for VviseApp {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        let ctx = ui.ctx().clone();
-        self.poll_worker(&ctx);
-
-        if !self.is_working()
-            && let Some(path) = ctx.input(|input| {
-                input
-                    .raw
-                    .dropped_files
-                    .iter()
-                    .map(|file| file.path().to_path_buf())
-                    .next()
-            })
-        {
-            self.set_input(path);
-        }
-
-        if self.is_working() {
-            if self.target_progress + 0.002 < self.displayed_progress {
-                // A size-target retry restarted the encode: follow the bar back down.
-                self.displayed_progress = self.target_progress;
-            } else if self.displayed_progress < self.target_progress {
-                let difference = self.target_progress - self.displayed_progress;
-                self.displayed_progress += (difference * 0.2).max(0.0015);
-                if self.target_progress - self.displayed_progress < 0.001 {
-                    self.displayed_progress = self.target_progress;
-                }
+fn draw_done(ui: &mut egui::Ui, result: &JobResult) {
+    tactical_card(ui, ACCENT, |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.spacing_mut().item_spacing.y = 4.0;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            ui.label(mono("COMPLETE", 9.5, ACCENT_HOT).strong());
+            if result.input_bytes > 0 {
+                let ratio = result.output_bytes as f64 / result.input_bytes as f64 * 100.0;
+                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(mono(format!("{ratio:.1}% of original"), 8.5, MUTED));
+                });
             }
-            ctx.request_repaint_after(Duration::from_millis(16));
-        }
-
-        egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(BG))
-            .show(ui, |ui| {
-                // Tile the procedural film grain across the full window background.
-                let rect = ui.max_rect();
-                let uv = egui::Rect::from_min_size(egui::Pos2::ZERO, rect.size() / GRAIN_TILE);
-                ui.painter()
-                    .image(self.grain.id(), rect, uv, Color32::WHITE);
-
-                egui::Frame::new()
-                    .inner_margin(egui::Margin::same(10))
-                    .show(ui, |ui| {
-                        egui::ScrollArea::vertical()
-                            .auto_shrink([false, false])
-                            .show(ui, |ui| {
-                                self.draw_header(ui);
-                                let available = ui.available_width();
-                                match layout_mode(available) {
-                                    LayoutMode::TwoColumn => {
-                                        let left_width =
-                                            ((available - COLUMN_GAP) * 0.5).floor().max(0.0);
-                                        let right_width =
-                                            (available - COLUMN_GAP - left_width).max(0.0);
-                                        ui.horizontal_top(|ui| {
-                                            ui.spacing_mut().item_spacing.x = COLUMN_GAP;
-                                            ui.vertical(|ui| {
-                                                ui.set_width(left_width);
-                                                self.draw_drop_zone(ui, 170.0);
-                                                if self.has_status() {
-                                                    ui.add_space(8.0);
-                                                    self.draw_status(ui);
-                                                }
-                                            });
-                                            ui.vertical(|ui| {
-                                                ui.set_width(right_width);
-                                                self.draw_output(ui);
-                                                ui.add_space(8.0);
-                                                self.draw_settings(ui);
-                                                ui.add_space(8.0);
-                                                self.draw_resolution(ui);
-                                                ui.add_space(8.0);
-                                                self.draw_gpu(ui);
-                                                ui.add_space(8.0);
-                                                self.draw_compress(ui, &ctx);
-                                            });
-                                        });
-                                    }
-                                    LayoutMode::SingleColumn => {
-                                        self.draw_drop_zone(ui, 140.0);
-                                        ui.add_space(8.0);
-                                        self.draw_output(ui);
-                                        ui.add_space(8.0);
-                                        self.draw_settings(ui);
-                                        ui.add_space(8.0);
-                                        self.draw_resolution(ui);
-                                        ui.add_space(8.0);
-                                        self.draw_gpu(ui);
-                                        ui.add_space(8.0);
-                                        self.draw_compress(ui, &ctx);
-                                        if self.has_status() {
-                                            ui.add_space(8.0);
-                                            self.draw_status(ui);
-                                        }
-                                    }
-                                }
-                            });
-                    });
+        });
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            ui.label(
+                mono(
+                    format!(
+                        "{} -> {}",
+                        format_bytes(result.input_bytes),
+                        format_bytes(result.output_bytes)
+                    ),
+                    11.5,
+                    TEXT,
+                )
+                .strong(),
+            );
+            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                let open = egui::Button::new(mono("Open Output Folder", 8.5, TEXT))
+                    .corner_radius(CornerRadius::ZERO)
+                    .min_size(vec2(132.0, 24.0));
+                if ui.add(open).clicked() {
+                    open_output_folder(&result.output);
+                }
             });
+        });
+        let method = if result.attempts > 1 {
+            format!("{} // {} attempts", result.method, result.attempts)
+        } else {
+            result.method.clone()
+        };
+        let detail = format!("{method} // {}", result.output.display());
+        let detail_label = ui.add(egui::Label::new(mono(&detail, 8.0, MUTED)).truncate());
+        detail_label.on_hover_text(detail);
+    });
+}
+
+fn draw_error(ui: &mut egui::Ui, message: &str) {
+    let response = egui::Frame::new()
+        .fill(ERROR_FILL)
+        .stroke(Stroke::new(1.0, ERROR_BORDER))
+        .corner_radius(CornerRadius::ZERO)
+        .inner_margin(egui::Margin::symmetric(10, 8))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 3.0;
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                ui.label(mono("ERROR", 9.5, ACCENT).strong());
+                ui.label(mono("COMPRESSION FAILED", 10.0, ERROR).strong());
+            });
+            let clipped = elide(message, 150);
+            let label = ui.add(egui::Label::new(mono(&clipped, 8.8, TEXT)).wrap());
+            if clipped != message {
+                label.on_hover_text(message);
+            }
+        });
+    let rect = response.response.rect;
+    let painter = ui.painter();
+    painter.line_segment(
+        [
+            rect.left_top() + vec2(1.0, 1.0),
+            rect.right_top() + vec2(-1.0, 1.0),
+        ],
+        Stroke::new(1.0, PANEL_SHADOW),
+    );
+    draw_corner_brackets(painter, rect, ACCENT_DARK, BRACKET_ARM, 1.5);
+}
+
+#[derive(Debug, Clone, Copy)]
+enum CalloutSide {
+    Left,
+    Right,
+}
+
+struct CalloutSpec {
+    anchor: Pos2,
+    edge_x: f32,
+    text_y: f32,
+    side: CalloutSide,
+    tag: &'static str,
+    value: String,
+    tag_color: Color32,
+    value_color: Color32,
+    line_color: Color32,
+    font_size: f32,
+}
+
+fn draw_herschel_callout(painter: &egui::Painter, spec: &CalloutSpec) {
+    let font = FontId::monospace(spec.font_size);
+    let tag_galley = painter.layout_no_wrap(spec.tag.to_string(), font.clone(), spec.tag_color);
+    let val_galley = painter.layout_no_wrap(spec.value.clone(), font, spec.value_color);
+    let tag_w = tag_galley.size().x;
+    let val_w = val_galley.size().x;
+    let gap = 6.0;
+    let total = tag_w + gap + val_w;
+    let text_h = tag_galley.size().y;
+    let text_x = match spec.side {
+        CalloutSide::Left => spec.edge_x,
+        CalloutSide::Right => spec.edge_x - total,
+    };
+    let shelf_y = spec.text_y + text_h + 1.0;
+    let shelf_len = total.max(34.0);
+    let (outer_x, inner_x) = match spec.side {
+        CalloutSide::Left => (spec.edge_x, spec.edge_x + shelf_len),
+        CalloutSide::Right => (spec.edge_x, spec.edge_x - shelf_len),
+    };
+    let top = pos2(text_x, spec.text_y);
+    painter.galley(top, tag_galley, spec.tag_color);
+    painter.galley(top + vec2(tag_w + gap, 0.0), val_galley, spec.value_color);
+
+    let line = Stroke::new(1.0, spec.line_color);
+    painter.line_segment([pos2(outer_x, shelf_y), pos2(inner_x, shelf_y)], line);
+    painter.line_segment([pos2(outer_x, shelf_y), pos2(outer_x, shelf_y + 3.0)], line);
+    let dir = if spec.anchor.y >= shelf_y - 1.0 {
+        1.0
+    } else {
+        -1.0
+    };
+    let corner = pos2(inner_x, shelf_y + dir * 4.5);
+    painter.line_segment(
+        [pos2(inner_x, shelf_y), corner],
+        Stroke::new(1.3, spec.line_color),
+    );
+    painter.line_segment([corner, spec.anchor], Stroke::new(1.1, spec.line_color));
+    painter.circle_filled(spec.anchor, 3.4, PANEL);
+    painter.circle_filled(spec.anchor, 2.1, spec.line_color);
+}
+
+fn draw_arc(
+    painter: &egui::Painter,
+    center: Pos2,
+    radius: f32,
+    start_deg: f32,
+    end_deg: f32,
+    stroke: Stroke,
+) {
+    let segments = (((end_deg - start_deg).abs()) / 6.0).ceil().max(2.0) as usize;
+    let mut points = Vec::with_capacity(segments + 1);
+    for step in 0..=segments {
+        let t = step as f32 / segments as f32;
+        let angle = (start_deg + (end_deg - start_deg) * t).to_radians();
+        points.push(center + vec2(angle.cos() * radius, angle.sin() * radius));
     }
+    painter.add(egui::Shape::line(points, stroke));
+}
+
+fn draw_corner_brackets(
+    painter: &egui::Painter,
+    rect: Rect,
+    color: Color32,
+    arm: f32,
+    thickness: f32,
+) {
+    let r = rect.shrink(0.75);
+    let arm = arm.min(r.width() * 0.5).min(r.height() * 0.5);
+    if arm <= 0.0 {
+        return;
+    }
+    let stroke = Stroke::new(thickness, color);
+    let tl = r.left_top();
+    let tr = r.right_top();
+    let bl = r.left_bottom();
+    let br = r.right_bottom();
+    painter.line_segment([tl, pos2(tl.x + arm, tl.y)], stroke);
+    painter.line_segment([tl, pos2(tl.x, tl.y + arm)], stroke);
+    painter.line_segment([tr, pos2(tr.x - arm, tr.y)], stroke);
+    painter.line_segment([tr, pos2(tr.x, tr.y + arm)], stroke);
+    painter.line_segment([bl, pos2(bl.x + arm, bl.y)], stroke);
+    painter.line_segment([bl, pos2(bl.x, bl.y - arm)], stroke);
+    painter.line_segment([br, pos2(br.x - arm, br.y)], stroke);
+    painter.line_segment([br, pos2(br.x, br.y - arm)], stroke);
+}
+
+fn paint_progress_bar(painter: &egui::Painter, rect: Rect, fraction: f32) {
+    if rect.width() <= 0.0 || rect.height() <= 0.0 {
+        return;
+    }
+    painter.rect_filled(rect, CornerRadius::ZERO, TRACK);
+    let fraction = fraction.clamp(0.0, 1.0);
+    let fill_width = rect.width() * fraction;
+    if fill_width > 0.5 {
+        let fill = Rect::from_min_size(rect.min, vec2(fill_width, rect.height()));
+        painter.rect_filled(fill, CornerRadius::ZERO, ACCENT);
+        painter.line_segment(
+            [
+                pos2(fill.left() + 1.0, fill.top() + 1.5),
+                pos2(fill.right() - 1.0, fill.top() + 1.5),
+            ],
+            Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 170, 170, 80)),
+        );
+        painter.line_segment(
+            [
+                pos2(fill.left() + 1.0, fill.bottom() - 1.5),
+                pos2(fill.right() - 1.0, fill.bottom() - 1.5),
+            ],
+            Stroke::new(1.0, ACCENT_DARK),
+        );
+        if fill_width < rect.width() - 1.0 {
+            painter.line_segment(
+                [
+                    pos2(fill.right() - 0.5, rect.top() + 1.0),
+                    pos2(fill.right() - 0.5, rect.bottom() - 1.0),
+                ],
+                Stroke::new(1.5, ACCENT_HOT),
+            );
+        }
+    }
+    for index in 1..10 {
+        let x = rect.left() + rect.width() * index as f32 / 10.0;
+        painter.line_segment(
+            [pos2(x, rect.top() + 1.0), pos2(x, rect.bottom() - 1.0)],
+            Stroke::new(1.0, PANEL_SHADOW),
+        );
+    }
+    painter.rect_stroke(
+        rect,
+        CornerRadius::ZERO,
+        Stroke::new(1.0, BORDER_SOFT),
+        StrokeKind::Inside,
+    );
 }
 
 fn configure_style(ctx: &egui::Context) {
     ctx.set_theme(egui::ThemePreference::Dark);
     ctx.style_mut_of(egui::Theme::Dark, |style| {
-        style.spacing.item_spacing = egui::vec2(8.0, 5.0);
-        style.spacing.button_padding = egui::vec2(10.0, 5.0);
+        style.spacing.item_spacing = vec2(8.0, 4.0);
+        style.spacing.button_padding = vec2(9.0, 4.0);
         for (text_style, size) in [
-            (egui::TextStyle::Small, 10.0),
-            (egui::TextStyle::Body, 12.0),
-            (egui::TextStyle::Monospace, 11.5),
-            (egui::TextStyle::Button, 12.0),
-            (egui::TextStyle::Heading, 18.0),
+            (egui::TextStyle::Small, 9.5),
+            (egui::TextStyle::Body, 11.0),
+            (egui::TextStyle::Monospace, 10.5),
+            (egui::TextStyle::Button, 11.0),
+            (egui::TextStyle::Heading, 17.0),
         ] {
             style
                 .text_styles
@@ -970,105 +1310,75 @@ fn configure_style(ctx: &egui::Context) {
         visuals.panel_fill = BG;
         visuals.window_fill = BG;
         visuals.extreme_bg_color = FIELD_BG;
-        visuals.faint_bg_color = Color32::from_rgb(0x10, 0x10, 0x14);
+        visuals.faint_bg_color = Color32::from_rgb(0x17, 0x17, 0x1B);
+        visuals.override_text_color = Some(TEXT);
         visuals.selection.bg_fill = ACCENT;
         visuals.selection.stroke = Stroke::new(1.0, Color32::WHITE);
-        visuals.hyperlink_color = ACCENT_HOVER;
+        visuals.hyperlink_color = ACCENT_HOT;
+        visuals.widgets.noninteractive.bg_fill = PANEL;
         visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, BORDER);
         visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, TEXT);
-        visuals.widgets.noninteractive.corner_radius = CARD_RADIUS;
+        visuals.widgets.noninteractive.corner_radius = CornerRadius::ZERO;
         visuals.widgets.inactive.weak_bg_fill = CARD_ALT;
         visuals.widgets.inactive.bg_fill = TRACK;
         visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, BORDER);
         visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, TEXT);
-        visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(0x24, 0x24, 0x2C);
+        visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(0x25, 0x20, 0x24);
         visuals.widgets.hovered.bg_fill = CARD_ALT;
-        visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, ACCENT_HOVER);
+        visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, ACCENT);
         visuals.widgets.hovered.fg_stroke = Stroke::new(1.0, Color32::WHITE);
-        visuals.widgets.active.weak_bg_fill = ACCENT_HOVER;
+        visuals.widgets.active.weak_bg_fill = ACCENT_DARK;
         visuals.widgets.active.bg_fill = ACCENT;
-        visuals.widgets.active.bg_stroke = Stroke::new(1.0, ACCENT_GLOW);
+        visuals.widgets.active.bg_stroke = Stroke::new(1.0, ACCENT_HOT);
         visuals.widgets.active.fg_stroke = Stroke::new(1.0, Color32::WHITE);
         visuals.widgets.open.weak_bg_fill = CARD_ALT;
         visuals.widgets.open.bg_fill = ACCENT;
         visuals.widgets.open.bg_stroke = Stroke::new(1.0, ACCENT_HOVER);
-        visuals.widgets.inactive.corner_radius = CARD_RADIUS;
-        visuals.widgets.hovered.corner_radius = CARD_RADIUS;
-        visuals.widgets.active.corner_radius = CARD_RADIUS;
-        visuals.widgets.open.corner_radius = CARD_RADIUS;
+        visuals.widgets.inactive.corner_radius = CornerRadius::ZERO;
+        visuals.widgets.hovered.corner_radius = CornerRadius::ZERO;
+        visuals.widgets.active.corner_radius = CornerRadius::ZERO;
+        visuals.widgets.open.corner_radius = CornerRadius::ZERO;
     });
 }
 
 fn card_frame() -> egui::Frame {
     egui::Frame::new()
-        .fill(panel_fill())
+        .fill(PANEL)
         .stroke(Stroke::new(1.0, BORDER))
-        .corner_radius(CARD_RADIUS)
-        .inner_margin(egui::Margin::same(10))
+        .corner_radius(CornerRadius::ZERO)
+        .inner_margin(egui::Margin::symmetric(10, 7))
 }
 
 fn tactical_card<R>(
     ui: &mut egui::Ui,
-    primary: bool,
+    accent: Color32,
     add_contents: impl FnOnce(&mut egui::Ui) -> R,
 ) -> R {
-    let response = card_frame().show(ui, add_contents);
-    if primary {
-        draw_corner_brackets(ui.painter(), response.response.rect, ACCENT, BRACKET_ARM);
-    }
+    let response = card_frame().show(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 4.0;
+        add_contents(ui)
+    });
+    let rect = response.response.rect;
+    let painter = ui.painter();
+    painter.line_segment(
+        [
+            rect.left_top() + vec2(1.0, 1.0),
+            rect.right_top() + vec2(-1.0, 1.0),
+        ],
+        Stroke::new(1.0, PANEL_SHADOW),
+    );
+    draw_corner_brackets(painter, rect, accent, BRACKET_ARM, 1.5);
     response.inner
 }
 
-/// Paints L-shaped corner brackets along each corner of `rect`.
-fn draw_corner_brackets(painter: &egui::Painter, rect: egui::Rect, color: Color32, arm: f32) {
-    let r = rect.shrink(0.5);
-    let arm = arm.min(r.width() * 0.5).min(r.height() * 0.5);
-    let stroke = Stroke::new(1.5, color);
-    let top_left = r.left_top();
-    let top_right = r.right_top();
-    let bottom_left = r.left_bottom();
-    let bottom_right = r.right_bottom();
-    painter.line_segment([top_left, egui::pos2(top_left.x + arm, top_left.y)], stroke);
-    painter.line_segment([top_left, egui::pos2(top_left.x, top_left.y + arm)], stroke);
-    painter.line_segment(
-        [top_right, egui::pos2(top_right.x - arm, top_right.y)],
-        stroke,
-    );
-    painter.line_segment(
-        [top_right, egui::pos2(top_right.x, top_right.y + arm)],
-        stroke,
-    );
-    painter.line_segment(
-        [bottom_left, egui::pos2(bottom_left.x + arm, bottom_left.y)],
-        stroke,
-    );
-    painter.line_segment(
-        [bottom_left, egui::pos2(bottom_left.x, bottom_left.y - arm)],
-        stroke,
-    );
-    painter.line_segment(
-        [
-            bottom_right,
-            egui::pos2(bottom_right.x - arm, bottom_right.y),
-        ],
-        stroke,
-    );
-    painter.line_segment(
-        [
-            bottom_right,
-            egui::pos2(bottom_right.x, bottom_right.y - arm),
-        ],
-        stroke,
-    );
-}
-
-fn section_heading(ui: &mut egui::Ui, text: &str) {
+fn section_heading(ui: &mut egui::Ui, title: &str) {
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
-        ui.label(mono("//", 9.5, ACCENT).strong());
-        ui.label(mono(text, 9.5, MUTED).strong());
+        ui.spacing_mut().item_spacing.x = 5.0;
+        let (mark_rect, _) = ui.allocate_exact_size(vec2(3.0, 11.0), egui::Sense::hover());
+        ui.painter()
+            .rect_filled(mark_rect, CornerRadius::ZERO, ACCENT);
+        ui.label(mono(title, 9.5, TEXT).strong());
     });
-    ui.add_space(3.0);
 }
 
 fn mono(text: impl Into<String>, size: f32, color: Color32) -> RichText {
@@ -1085,165 +1395,106 @@ fn mode_button(
 ) -> bool {
     let text = RichText::new(label)
         .monospace()
-        .size(11.5)
+        .size(10.5)
         .strong()
         .color(if selected { Color32::WHITE } else { TEXT });
     ui.scope(|ui| {
         let widgets = &mut ui.style_mut().visuals.widgets;
         if selected {
-            widgets.inactive.weak_bg_fill = ACCENT;
-            widgets.hovered.weak_bg_fill = ACCENT_HOVER;
-            widgets.active.weak_bg_fill = ACCENT_HOVER;
-            widgets.inactive.bg_stroke = Stroke::new(1.0, ACCENT_GLOW);
-            widgets.hovered.bg_stroke = Stroke::new(1.0, ACCENT_GLOW);
-            widgets.active.bg_stroke = Stroke::new(1.0, ACCENT_GLOW);
+            widgets.inactive.weak_bg_fill = ACCENT_DARK;
+            widgets.hovered.weak_bg_fill = ACCENT;
+            widgets.active.weak_bg_fill = ACCENT;
+            widgets.inactive.bg_stroke = Stroke::new(1.0, ACCENT);
+            widgets.hovered.bg_stroke = Stroke::new(1.0, ACCENT_HOT);
+            widgets.active.bg_stroke = Stroke::new(1.0, ACCENT_HOT);
         } else {
             widgets.inactive.weak_bg_fill = FIELD_BG;
             widgets.hovered.weak_bg_fill = CARD_ALT;
             widgets.active.weak_bg_fill = CARD_ALT;
             widgets.inactive.bg_stroke = Stroke::new(1.0, BORDER);
-            widgets.hovered.bg_stroke = Stroke::new(1.0, ACCENT_HOVER);
-            widgets.active.bg_stroke = Stroke::new(1.0, ACCENT_HOVER);
+            widgets.hovered.bg_stroke = Stroke::new(1.0, ACCENT);
+            widgets.active.bg_stroke = Stroke::new(1.0, ACCENT);
         }
         ui.add_enabled(
             enabled,
             egui::Button::new(text)
-                .min_size(egui::vec2(width, height))
-                .corner_radius(CARD_RADIUS),
+                .min_size(vec2(width, height))
+                .corner_radius(CornerRadius::ZERO),
         )
     })
     .inner
     .clicked()
 }
 
-/// Crimson primary button that switches to the brighter hover accent on pointer-over.
 fn accent_button(
     ui: &mut egui::Ui,
     label: &str,
     enabled: bool,
-    min_size: egui::Vec2,
+    min_size: Vec2,
     font_size: f32,
 ) -> bool {
-    let (base, hover, text_color) = if enabled {
-        (ACCENT, ACCENT_HOVER, Color32::WHITE)
-    } else {
-        let dim = Color32::from_rgb(0x3B, 0x16, 0x22);
-        (dim, dim, Color32::from_rgb(0x9A, 0x6B, 0x77))
-    };
-    ui.scope(|ui| {
-        let widgets = &mut ui.style_mut().visuals.widgets;
-        widgets.inactive.weak_bg_fill = base;
-        widgets.hovered.weak_bg_fill = hover;
-        widgets.active.weak_bg_fill = hover;
-        widgets.inactive.bg_stroke = Stroke::new(1.0, base);
-        widgets.hovered.bg_stroke = Stroke::new(1.0, hover);
-        widgets.active.bg_stroke = Stroke::new(1.0, hover);
-        ui.add_enabled(
-            enabled,
-            egui::Button::new(
-                RichText::new(label)
-                    .monospace()
-                    .size(font_size)
-                    .strong()
-                    .color(text_color),
-            )
-            .min_size(min_size)
-            .corner_radius(CARD_RADIUS),
+    let (base, hover, pressed, text_color, border, hover_border) = if enabled {
+        (
+            ACCENT,
+            ACCENT_HOVER,
+            ACCENT_DARK,
+            Color32::WHITE,
+            ACCENT_DARK,
+            Color32::from_rgb(0xFC, 0xA5, 0xA5),
         )
-    })
-    .inner
-    .clicked()
-}
-
-fn draw_progress_bar(ui: &mut egui::Ui, fraction: f32, color: Color32) {
-    let fraction = fraction.clamp(0.0, 1.0);
-    let (rect, _) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), 8.0), egui::Sense::hover());
-    let painter = ui.painter();
-    painter.rect_filled(rect, CARD_RADIUS, TRACK);
-    if fraction > 0.0 {
-        let width = (rect.width() * fraction).clamp(0.0, rect.width());
-        if width > 0.5 {
-            let fill_rect = egui::Rect::from_min_size(rect.min, egui::vec2(width, rect.height()));
-            painter.rect_filled(fill_rect, CARD_RADIUS, color);
-        }
-    }
-    // Segmented telemetry ticks cut across the bar every 10%.
-    for step in 1..10 {
-        let x = rect.left() + rect.width() * (step as f32 / 10.0);
+    } else {
+        let dim = Color32::from_rgb(0x39, 0x15, 0x1A);
+        (
+            dim,
+            dim,
+            dim,
+            Color32::from_rgb(0x8D, 0x5E, 0x66),
+            Color32::from_rgb(0x5A, 0x1C, 0x24),
+            Color32::from_rgb(0x5A, 0x1C, 0x24),
+        )
+    };
+    let response = ui
+        .scope(|ui| {
+            let widgets = &mut ui.style_mut().visuals.widgets;
+            widgets.inactive.weak_bg_fill = base;
+            widgets.hovered.weak_bg_fill = hover;
+            widgets.active.weak_bg_fill = pressed;
+            widgets.inactive.bg_stroke = Stroke::new(1.0, border);
+            widgets.hovered.bg_stroke = Stroke::new(1.0, hover_border);
+            widgets.active.bg_stroke = Stroke::new(1.0, hover_border);
+            ui.add_enabled(
+                enabled,
+                egui::Button::new(
+                    RichText::new(label)
+                        .monospace()
+                        .size(font_size)
+                        .strong()
+                        .color(text_color),
+                )
+                .min_size(min_size)
+                .corner_radius(CornerRadius::ZERO),
+            )
+        })
+        .inner;
+    if enabled {
+        let rect = response.rect;
+        let painter = ui.painter();
         painter.line_segment(
-            [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
-            Stroke::new(1.0, BG),
+            [
+                rect.left_top() + vec2(1.0, 2.0),
+                rect.right_top() + vec2(-1.0, 2.0),
+            ],
+            Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 190, 190, 90)),
+        );
+        painter.line_segment(
+            [
+                rect.left_bottom() + vec2(1.0, -3.0),
+                rect.right_bottom() + vec2(-1.0, -3.0),
+            ],
+            Stroke::new(2.0, ACCENT_DARK),
         );
     }
-}
-
-fn draw_done(ui: &mut egui::Ui, result: &JobResult) {
-    tactical_card(ui, true, |ui| {
-        ui.set_min_width(ui.available_width());
-        section_heading(ui, "RESULT");
-        ui.label(mono("Compression complete", 12.5, ACCENT_HOVER).strong());
-        ui.add_space(3.0);
-        let ratio = if result.input_bytes > 0 {
-            format!(
-                "{:.1}% OF ORIGINAL",
-                result.output_bytes as f64 / result.input_bytes as f64 * 100.0
-            )
-        } else {
-            String::new()
-        };
-        ui.horizontal(|ui| {
-            ui.label(
-                mono(
-                    format!(
-                        "{} -> {}",
-                        format_bytes(result.input_bytes),
-                        format_bytes(result.output_bytes)
-                    ),
-                    13.0,
-                    TEXT,
-                )
-                .strong(),
-            );
-            if !ratio.is_empty() {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(mono(ratio, 9.0, MUTED));
-                });
-            }
-        });
-        let method = if result.attempts > 1 {
-            format!("{} // {} attempts", result.method, result.attempts)
-        } else {
-            result.method.clone()
-        };
-        ui.label(mono(method, 10.0, MUTED));
-        let output_text = result.output.display().to_string();
-        let output_label = ui.add(egui::Label::new(mono(&output_text, 9.0, MUTED)).truncate());
-        output_label.on_hover_text(output_text);
-        ui.add_space(8.0);
-        let open = egui::Button::new(mono("Open Output Folder", 11.0, TEXT))
-            .corner_radius(CARD_RADIUS)
-            .min_size(egui::vec2(170.0, 30.0));
-        if ui.add(open).clicked() {
-            open_output_folder(&result.output);
-        }
-    });
-}
-
-fn draw_error(ui: &mut egui::Ui, message: &str) {
-    let response = egui::Frame::new()
-        .fill(error_fill())
-        .stroke(Stroke::new(1.0, ERROR_BORDER))
-        .corner_radius(CARD_RADIUS)
-        .inner_margin(egui::Margin::same(10))
-        .show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            section_heading(ui, "FAULT");
-            ui.label(mono("Compression failed", 12.0, ERROR).strong());
-            ui.add_space(2.0);
-            ui.add(egui::Label::new(mono(message, 10.0, TEXT)).wrap());
-        });
-    draw_corner_brackets(ui.painter(), response.response.rect, ACCENT, BRACKET_ARM);
+    response.clicked()
 }
 
 fn pick_video_file() -> Option<PathBuf> {
@@ -1307,6 +1558,302 @@ fn open_output_folder(output: &Path) {
     #[cfg(all(unix, not(target_os = "macos")))]
     {
         let _ = std::process::Command::new("xdg-open").arg(folder).spawn();
+    }
+}
+impl VviseApp {
+    fn draw_two_column_body(&mut self, parent: &mut egui::Ui, body: Rect, ctx: &egui::Context) {
+        let gap = COLUMN_GAP;
+        let col_w = ((body.width() - gap) * 0.5).floor().max(0.0);
+        let left_rect = Rect::from_min_size(body.min, vec2(col_w, body.height()));
+        let right_x = left_rect.right() + gap;
+        let right_rect = Rect::from_min_size(
+            pos2(right_x, body.top()),
+            vec2((body.right() - right_x).max(0.0), body.height()),
+        );
+        {
+            let mut left_ui = parent.new_child(
+                UiBuilder::new()
+                    .id_salt("vvise_left_column")
+                    .max_rect(left_rect)
+                    .layout(egui::Layout::top_down(Align::Min)),
+            );
+            left_ui.spacing_mut().item_spacing.y = 0.0;
+            self.draw_left_column(&mut left_ui, body.height());
+        }
+        {
+            let mut right_ui = parent.new_child(
+                UiBuilder::new()
+                    .id_salt("vvise_right_column")
+                    .max_rect(right_rect)
+                    .layout(egui::Layout::top_down(Align::Min)),
+            );
+            right_ui.spacing_mut().item_spacing.y = 0.0;
+            self.draw_right_column(&mut right_ui, body.height(), ctx);
+        }
+    }
+
+    fn draw_left_column(&mut self, ui: &mut egui::Ui, body_height: f32) {
+        let gap = 8.0;
+        let has_card = self.has_status_card();
+        let reserve = match &self.job {
+            JobState::Working => 76.0,
+            JobState::Done(_) => 90.0,
+            JobState::Failed(_) => 80.0,
+            JobState::Idle => 0.0,
+        };
+        let drop_height = if has_card {
+            (body_height - gap - reserve).max(180.0)
+        } else {
+            body_height
+        };
+        self.draw_drop_zone(ui, drop_height);
+        if has_card {
+            ui.add_space(gap);
+            match &self.job {
+                JobState::Working => self.draw_progress(ui),
+                JobState::Done(result) => draw_done(ui, result),
+                JobState::Failed(message) => draw_error(ui, message),
+                JobState::Idle => {}
+            }
+        }
+    }
+
+    fn draw_right_column(&mut self, ui: &mut egui::Ui, body_height: f32, ctx: &egui::Context) {
+        let column_bottom = ui.cursor().top() + body_height;
+        self.draw_output(ui);
+        ui.add_space(8.0);
+        self.draw_settings(ui);
+        ui.add_space(8.0);
+        self.draw_resolution(ui);
+        let button_height = 50.0;
+        let remaining = column_bottom - ui.cursor().top();
+        let gap = (remaining - button_height).max(8.0);
+        ui.add_space(gap);
+        self.draw_compress(ui, ctx, button_height);
+    }
+
+    fn draw_single_column(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        self.draw_drop_zone(ui, 250.0);
+        if self.has_status_card() {
+            ui.add_space(8.0);
+            match &self.job {
+                JobState::Working => self.draw_progress(ui),
+                JobState::Done(result) => draw_done(ui, result),
+                JobState::Failed(message) => draw_error(ui, message),
+                JobState::Idle => {}
+            }
+        }
+        ui.add_space(8.0);
+        self.draw_output(ui);
+        ui.add_space(8.0);
+        self.draw_settings(ui);
+        ui.add_space(8.0);
+        self.draw_resolution(ui);
+        ui.add_space(8.0);
+        self.draw_compress(ui, ctx, 50.0);
+    }
+
+    fn draw_status_bar(&self, painter: &egui::Painter, rect: Rect, ctx: &egui::Context) {
+        painter.rect_filled(rect, CornerRadius::ZERO, PANEL);
+        painter.line_segment(
+            [
+                rect.left_top() + vec2(1.0, 1.0),
+                rect.right_top() + vec2(-1.0, 1.0),
+            ],
+            Stroke::new(1.0, PANEL_SHADOW),
+        );
+        painter.rect_stroke(
+            rect,
+            CornerRadius::ZERO,
+            Stroke::new(1.0, BORDER),
+            StrokeKind::Inside,
+        );
+        painter.rect_filled(
+            Rect::from_min_size(rect.min + vec2(1.0, 1.0), vec2(3.0, rect.height() - 2.0)),
+            CornerRadius::ZERO,
+            ACCENT,
+        );
+
+        let working = self.is_working();
+        let time = ctx.input(|input| input.time);
+        let pulse = ((time * 5.0).sin() * 0.5 + 0.5) as f32;
+        let (status_text, status_color) = match &self.job {
+            JobState::Idle => ("READY".to_string(), ACCENT_HOT),
+            JobState::Working => (
+                format!("COMPRESSING {:.0}%", self.displayed_progress * 100.0),
+                ACCENT_HOT,
+            ),
+            JobState::Done(_) => ("COMPLETE".to_string(), ACCENT_HOT),
+            JobState::Failed(_) => ("ERROR".to_string(), ERROR),
+        };
+        let dot_color = if working {
+            if pulse > 0.5 { ACCENT_HOT } else { ACCENT_DARK }
+        } else if matches!(self.job, JobState::Failed(_)) {
+            ERROR
+        } else if matches!(self.job, JobState::Done(_)) {
+            ACCENT
+        } else if matches!(self.job, JobState::Idle) {
+            ACCENT_HOVER
+        } else {
+            ACCENT_DARK
+        };
+        let dot = Rect::from_center_size(pos2(rect.left() + 15.0, rect.center().y), vec2(5.0, 5.0));
+        painter.rect_filled(dot, CornerRadius::ZERO, dot_color);
+
+        let font = FontId::monospace(9.5);
+        let brand = painter.layout_no_wrap("VVise".to_string(), font.clone(), TEXT);
+        let slash = painter.layout_no_wrap(" // ".to_string(), font.clone(), MUTED);
+        let status = painter.layout_no_wrap(status_text, font, status_color);
+        let x0 = rect.left() + 25.0;
+        let top = rect.center().y - brand.size().y * 0.5;
+        let brand_w = brand.size().x;
+        let slash_w = slash.size().x;
+        painter.galley(pos2(x0, top), brand, TEXT);
+        painter.galley(pos2(x0 + brand_w, top), slash, MUTED);
+        painter.galley(
+            pos2(x0 + brand_w + slash_w, top),
+            status.clone(),
+            status_color,
+        );
+        let left_used = brand_w + slash_w + status.size().x;
+
+        let size_mb = if self.size_mb.is_finite() {
+            self.size_mb.clamp(1.0, 100_000.0)
+        } else {
+            20.0
+        };
+        let mode_summary = match self.mode {
+            InputMode::TargetSize => format!("TARGET {size_mb:.1} MB"),
+            InputMode::Quality => format!("CRF {}", self.crf),
+        };
+        let right_text = if working && !self.status_label.trim().is_empty() {
+            format!(
+                "{} // {:.0}%",
+                self.status_label.trim(),
+                self.displayed_progress * 100.0
+            )
+        } else {
+            format!("{mode_summary} // SCALE {}%", self.resolution_percent)
+        };
+        let right_space = rect.width() - 25.0 - left_used - 34.0;
+        let max_chars = ((right_space / (8.5 * 0.61)).max(8.0)) as usize;
+        let right_clipped = elide(&right_text, max_chars);
+        painter.text(
+            pos2(rect.right() - 10.0, rect.center().y),
+            Align2::RIGHT_CENTER,
+            right_clipped,
+            FontId::monospace(8.5),
+            MUTED,
+        );
+    }
+}
+
+fn paint_background(painter: &egui::Painter, rect: Rect, grain: &egui::TextureHandle) {
+    painter.rect_filled(rect, CornerRadius::ZERO, BG);
+    let uv = Rect::from_min_size(Pos2::ZERO, rect.size() / GRAIN_TILE);
+    painter.image(grain.id(), rect, uv, Color32::WHITE);
+    let band = 12.0;
+    let edge = Color32::from_rgba_unmultiplied(0, 0, 0, 26);
+    painter.rect_filled(
+        Rect::from_min_size(rect.min, vec2(rect.width(), band)),
+        CornerRadius::ZERO,
+        edge,
+    );
+    painter.rect_filled(
+        Rect::from_min_size(
+            pos2(rect.left(), rect.bottom() - band),
+            vec2(rect.width(), band),
+        ),
+        CornerRadius::ZERO,
+        edge,
+    );
+}
+
+impl eframe::App for VviseApp {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        self.poll_worker(&ctx);
+
+        if !self.is_working()
+            && let Some(path) = ctx.input(|input| {
+                input
+                    .raw
+                    .dropped_files
+                    .iter()
+                    .map(|file| file.path().to_path_buf())
+                    .next()
+            })
+        {
+            self.set_input(path);
+        }
+
+        if self.is_working() {
+            if self.target_progress + 0.002 < self.displayed_progress {
+                self.displayed_progress = self.target_progress;
+            } else if self.displayed_progress < self.target_progress {
+                let difference = self.target_progress - self.displayed_progress;
+                self.displayed_progress += (difference * 0.2).max(0.0015);
+                if self.target_progress - self.displayed_progress < 0.001 {
+                    self.displayed_progress = self.target_progress;
+                }
+            }
+            ctx.request_repaint_after(Duration::from_millis(16));
+        }
+
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::ZERO))
+            .show(ui, |ui| {
+                let full = ui.max_rect();
+                paint_background(ui.painter(), full, &self.grain);
+                let container = container_rect(full);
+                let status_rect = Rect::from_min_size(
+                    pos2(container.left(), container.bottom() - STATUS_BAR_HEIGHT),
+                    vec2(container.width(), STATUS_BAR_HEIGHT),
+                );
+                let main_rect = Rect::from_min_max(
+                    container.min,
+                    pos2(container.right(), status_rect.top() - 8.0),
+                );
+                self.draw_status_bar(ui.painter(), status_rect, &ctx);
+
+                match layout_mode(main_rect.width()) {
+                    LayoutMode::TwoColumn => {
+                        let mut main_ui = ui.new_child(
+                            UiBuilder::new()
+                                .id_salt("vvise_main_two")
+                                .max_rect(main_rect)
+                                .layout(egui::Layout::top_down(Align::Min)),
+                        );
+                        self.draw_header(&mut main_ui);
+                        let available_height = main_ui.available_height();
+                        let body_top = main_ui.cursor().top();
+                        let body_rect = Rect::from_min_size(
+                            pos2(main_rect.left(), body_top),
+                            vec2(main_rect.width(), available_height),
+                        );
+                        self.draw_two_column_body(&mut main_ui, body_rect, &ctx);
+                    }
+                    LayoutMode::SingleColumn => {
+                        let mut main_ui = ui.new_child(
+                            UiBuilder::new()
+                                .id_salt("vvise_main_single")
+                                .max_rect(main_rect)
+                                .layout(egui::Layout::top_down(Align::Min)),
+                        );
+                        self.draw_header(&mut main_ui);
+                        let scroll_height = main_ui.available_height();
+                        egui::ScrollArea::vertical()
+                            .id_salt("vvise_single_scroll")
+                            .auto_shrink([false, false])
+                            .max_height(scroll_height)
+                            .show(&mut main_ui, |ui| {
+                                ui.spacing_mut().item_spacing.y = 0.0;
+                                self.draw_single_column(ui, &ctx);
+                                ui.add_space(8.0);
+                            });
+                    }
+                }
+            });
     }
 }
 
@@ -1421,39 +1968,25 @@ impl ProgressSink for ChannelProgress {
     }
 }
 
-fn elide(text: &str, max_chars: usize) -> String {
-    if text.chars().count() <= max_chars {
-        text.to_string()
-    } else {
-        let mut shortened: String = text.chars().take(max_chars.saturating_sub(3)).collect();
-        shortened.push_str("...");
-        shortened
-    }
-}
-
-fn format_bytes(bytes: u64) -> String {
-    let value = bytes as f64;
-    if value >= 1_000_000_000.0 {
-        format!("{:.2} GB", value / 1_000_000_000.0)
-    } else if value >= 1_000_000.0 {
-        format!("{:.1} MB", value / 1_000_000.0)
-    } else if value >= 1_000.0 {
-        format!("{:.1} KB", value / 1_000.0)
-    } else {
-        format!("{bytes} B")
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn formats_sizes_for_the_result_card() {
+    fn formats_file_sizes() {
         assert_eq!(format_bytes(512), "512 B");
         assert_eq!(format_bytes(1_500), "1.5 KB");
         assert_eq!(format_bytes(20_000_000), "20.0 MB");
         assert_eq!(format_bytes(1_250_000_000), "1.25 GB");
+    }
+
+    #[test]
+    fn formats_durations() {
+        assert_eq!(format_duration(0.0), "--:--");
+        assert_eq!(format_duration(f64::NAN), "--:--");
+        assert_eq!(format_duration(5.9), "00:05");
+        assert_eq!(format_duration(65.0), "01:05");
+        assert_eq!(format_duration(3_661.0), "1:01:01");
     }
 
     #[test]
@@ -1470,24 +2003,82 @@ mod tests {
     }
 
     #[test]
-    fn film_grain_is_a_deterministic_dark_256px_tile() {
+    fn container_is_centered_and_capped() {
+        let fullscreen = Rect::from_min_size(pos2(0.0, 0.0), vec2(1920.0, 1080.0));
+        let container = container_rect(fullscreen);
+        assert_eq!(container.width(), MAX_CONTAINER_WIDTH);
+        assert_eq!(container.height(), MAX_CONTAINER_HEIGHT);
+        assert!((container.center().x - fullscreen.center().x).abs() < 0.01);
+        assert!((container.center().y - fullscreen.center().y).abs() < 0.01);
+
+        let default_window = Rect::from_min_size(pos2(0.0, 0.0), vec2(760.0, 580.0));
+        let container = container_rect(default_window);
+        assert_eq!(container.width(), 736.0);
+        assert_eq!(container.height(), 560.0);
+        assert!((container.center().x - default_window.center().x).abs() < 0.01);
+        assert!((container.center().y - default_window.center().y).abs() < 0.01);
+    }
+
+    #[test]
+    fn scaled_dimensions_match_even_dimension_scale_filter() {
+        assert_eq!(scaled_dimensions(1920, 1080, 100), (1920, 1080));
+        assert_eq!(scaled_dimensions(1919, 1079, 100), (1918, 1078));
+        assert_eq!(scaled_dimensions(1920, 1080, 50), (960, 540));
+        assert_eq!(scaled_dimensions(320, 240, 50), (160, 120));
+        assert_eq!(scaled_dimensions(641, 359, 25), (160, 88));
+    }
+
+    #[test]
+    fn film_grain_is_dirty_industrial_256px_tile() {
         let grain = generate_film_grain();
         assert_eq!(grain.resolution(), [256, 256]);
         assert_eq!(grain.pixels().len(), 256 * 256);
         assert_eq!(grain, generate_film_grain());
 
         let mut total_luma = 0u64;
+        let mut min_luma = u32::MAX;
+        let mut max_luma = 0u32;
         let mut dust_specks = 0u32;
         for pixel in grain.pixels() {
-            assert!(pixel.r() <= 90 && pixel.g() <= 90 && pixel.b() <= 95);
-            total_luma += pixel.r() as u64 + pixel.g() as u64 + pixel.b() as u64;
-            if pixel.r() > 20 || pixel.g() > 20 || pixel.b() > 20 {
+            let luma = u32::from(pixel.r()) + u32::from(pixel.g()) + u32::from(pixel.b());
+            total_luma += u64::from(luma);
+            min_luma = min_luma.min(luma);
+            max_luma = max_luma.max(luma);
+            if pixel.r() > 90 || pixel.r() < 14 || (pixel.r() > pixel.b() + 8) {
                 dust_specks += 1;
             }
         }
         let average_luma = total_luma as f64 / (grain.pixels().len() * 3) as f64;
-        assert!(average_luma < 14.0);
-        assert!(dust_specks > 0);
+        assert!(
+            (26.0..40.0).contains(&average_luma),
+            "average luma {average_luma}"
+        );
+        assert!(min_luma < 60 && max_luma > 150);
+        assert!(dust_specks > 50);
+
+        // Scanline rows are visibly darker than the rows between them.
+        let row_mean = |row: usize| -> f64 {
+            let mut sum = 0u64;
+            for x in 0..GRAIN_SIZE {
+                let pixel = grain.pixels()[row * GRAIN_SIZE + x];
+                sum += u64::from(pixel.r()) + u64::from(pixel.g()) + u64::from(pixel.b());
+            }
+            sum as f64 / (GRAIN_SIZE * 3) as f64
+        };
+        let scan_mean = (0..GRAIN_SIZE)
+            .filter(|row| row % 4 == 0)
+            .map(row_mean)
+            .sum::<f64>()
+            / 64.0;
+        let lit_mean = (0..GRAIN_SIZE)
+            .filter(|row| row % 4 == 2)
+            .map(row_mean)
+            .sum::<f64>()
+            / 64.0;
+        assert!(
+            scan_mean + 4.0 < lit_mean,
+            "scanline {scan_mean} vs lit {lit_mean}"
+        );
     }
 
     #[test]

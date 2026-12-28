@@ -41,19 +41,19 @@ Native dialog and window dependencies come from standard Windows system DLLs.
 
 ## Desktop GUI
 
-Launch `VVise.exe` with **no arguments** — for example, double-click it in Windows Explorer — to open the native desktop window. It uses a gritty tactical-telemetry theme: a tiled CRT film-grain background, semi-transparent dark panels with crimson corner brackets, a glowing crimson target reticle in the drop zone, and crisp monospace readouts for sizes, bitrates, and status. The default window is **760×580** (minimum **460×520**). At widths of **720px or more** the layout splits into a responsive two-column view: drop zone and progress/result on the left, output and encoding controls on the right. Narrower windows stack into one column.
+Launch `VVise.exe` with **no arguments** — for example, double-click it in Windows Explorer — to open the native desktop window. It uses a dirty-gray industrial terminal theme: a heavily grained weathered-metal background with faint horizontal scanlines that fills the entire window, recessed charcoal panels with sharp 1px borders and blood-crimson corner brackets, and a multi-ring crimson crosshair drop zone with angled source callouts for resolution, duration, and size. The default window is **760×580** (minimum **460×520**). On large or fullscreen displays the interface stays centered and compact inside a **900×560** container over the grain background. At widths of **720px or more** the container splits into two columns above a thin bottom status bar showing `VVise // READY`: the drop zone with a live progress bar or result card directly underneath on the left; **OUTPUT**, **ENCODING MODE**, **RESOLUTION**, and a large crimson **COMPRESS** button anchored at the bottom on the right. Narrower windows stack into one scrollable column.
 
-1. **Choose a video** by dragging and dropping it onto the drop zone, clicking the drop zone, or clicking **Select Video File**.
-2. **Set the output** in the Output card:
-   - **Filename** defaults to `<INPUT stem>_vvise.mp4` and can be edited.
+1. **Choose a video** by dragging and dropping it onto the drop zone or clicking the drop zone. Once loaded, the drop zone callouts show the source resolution, duration, and size.
+2. **Set the output** in the OUTPUT card:
+   - **Output filename** defaults to `<INPUT stem>_vvise.mp4` and can be edited.
    - **Save folder** defaults to the input file's folder. Click **Change...** to pick another folder.
-3. **Pick a mode** with the segmented toggle:
-   - **Target Size** — numeric input defaulting to **20 MB**, with two-pass H.264 and strict size verification.
+3. **Pick a mode** in the ENCODING MODE card with the segmented toggle:
+   - **Target Size** — full-width numeric input defaulting to **20.0 MB**, with two-pass H.264 and strict size verification.
    - **Quality (CRF)** — slider from **18 to 35**, defaulting to **23**. Lower is higher quality and a larger file.
-4. **Choose a resolution scale** — **100%** (source), **75%**, **50%**, or **25%**. Scaling preserves the aspect ratio and rounds both dimensions down to even values.
+4. **Choose a resolution scale** in the RESOLUTION card — **100%** (source), **75%**, **50%**, or **25%**. Scaling preserves the aspect ratio and rounds both dimensions down to even values.
 5. Optionally check **Use GPU acceleration**. GPU acceleration applies to Quality (CRF) mode; Target Size always uses two-pass `libx264`, as noted in the UI.
-6. Click **Compress**. The encode runs on a background thread, so the window stays responsive while a smooth progress bar and status line show pass, bitrate, and percentage progress.
-7. When it finishes, a result card shows the before/after size, output path, encoder/method, and an **Open Output Folder** button. Errors are shown inline with the underlying message.
+6. Click **COMPRESS**. The encode runs on a background thread, so the window stays responsive. A live progress bar with the current pass/status appears directly below the drop zone, while the button and the bottom status bar show percentage progress.
+7. When it finishes, a compact result card directly below the drop zone shows the before/after size, percentage of the original, output path, encoder/method, and an **Open Output Folder** button. Errors are shown in the same spot with the underlying message.
 
 The GUI writes to the chosen save folder and filename, replacing an existing file with that name. Loading a new input refreshes the default filename and save folder. Changing the input or adjusting settings is disabled while an encode is running.
 
@@ -139,7 +139,7 @@ A driver or GPU that is missing causes detection to skip that encoder rather tha
 ## How it works
 
 - **`src/main.rs`** dispatches no-argument launches to the GUI and argument launches to the CLI.
-- **`src/gui.rs`** implements the responsive `eframe`/`egui` desktop app, file dialog and drag-and-drop handling, output filename/folder controls, resolution selector, background worker thread, progress interpolation, and result/error cards.
+- **`src/gui.rs`** implements the responsive `eframe`/`egui` desktop app: procedural dirty-gray film grain, centered max-size container, painted drop-zone crosshair and source callouts, live progress bar, result/error cards, bottom status bar, file dialog and drag-and-drop handling, output filename/folder controls, resolution selector, background worker thread, and progress interpolation.
 - **`src/cli.rs`** parses arguments with `clap`'s derive API and parses human-readable sizes and scale percentages.
 - **`src/tools.rs`** resolves `ffmpeg`/`ffprobe` and hides console windows for child processes spawned by the GUI.
 - **`src/probe.rs`** runs `ffprobe` to get the container duration and the first video stream's width and height.
